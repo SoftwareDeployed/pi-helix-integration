@@ -4,7 +4,8 @@
   "type": "module",
   "engines": { "node": ">=22.19" },
   "scripts": {
-    "test": "node --import tsx --test test.mjs"
+    "test": "node --import tsx --test test.mjs",
+    "test:steel": "TEST_STEEL=1 npm test"
   },
   "dependencies": { "ws": "8.21.0" },
   "devDependencies": { "@ldelossa/pi-ide": "0.6.3", "tsx": "^4.20.0" }

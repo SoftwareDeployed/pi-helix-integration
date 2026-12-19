@@ -6,6 +6,11 @@ import { join, resolve, delimiter } from 'node:path';
 import { spawn } from 'node:child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 
+import { listenForSteel } from './steel.mjs';
+
+const args = process.argv.slice(2);
+const steel = args[0] === '--steel';
+if (steel) args.shift();
 const authToken = randomUUID();
 const server = new WebSocketServer({
   host: '127.0.0.1', port: 0, maxPayload: 512 * 1024,
@@ -22,6 +27,17 @@ writeFileSync(lock, JSON.stringify({
 process.on('exit', () => rmSync(lock, { force: true }));
 
 const clients = new Set();
+function publish(params) {
+  const notification = JSON.stringify({ jsonrpc: '2.0', method: 'selection_changed', params });
+  let delivered = false;
+  for (const client of clients) {
+    if (client.readyState !== WebSocket.OPEN) continue;
+    client.send(notification);
+    delivered = true;
+  }
+  return delivered;
+}
+
 server.on('connection', (socket, request) => {
   const sender = request.headers['x-helix-send'] === '1';
   socket.on('error', () => socket.terminate());
@@ -31,14 +47,7 @@ server.on('connection', (socket, request) => {
     try { msg = JSON.parse(raw.toString()); }
     catch { return socket.close(1007); }
     if (sender) {
-      const notification = JSON.stringify({ jsonrpc: '2.0', method: 'selection_changed', params: msg });
-      let delivered = false;
-      for (const client of clients) {
-        if (client.readyState !== WebSocket.OPEN) continue;
-        client.send(notification);
-        delivered = true;
-      }
-      return socket.send(delivered ? 'ok' : 'Connect Pi with /ide first');
+      return socket.send(publish(msg) ? 'ok' : 'Connect Pi with /ide first');
     }
     if (msg?.id == null) return;
     const reply = { jsonrpc: '2.0', id: msg.id };
@@ -64,10 +73,18 @@ server.on('connection', (socket, request) => {
 });
 
 const root = import.meta.dirname;
-const hx = spawn('hx', ['-c', join(root, 'helix.toml'), ...process.argv.slice(2)], {
-  stdio: 'inherit',
-  env: { ...process.env, PATH: join(root, 'bin') + delimiter + process.env.PATH, PI_HELIX_LOCK: lock },
-});
+const token = randomUUID();
+const ingress = steel ? await listenForSteel(token, publish) : null;
+const adapter = steel ? {
+  HELIX_STEEL_CONFIG: join(root, 'steel'),
+  PI_HELIX_ADDRESS: '127.0.0.1:' + ingress.address().port,
+  PI_HELIX_TOKEN: token,
+} : {
+  PATH: join(root, 'bin') + delimiter + process.env.PATH,
+  PI_HELIX_LOCK: lock,
+};
+if (!steel) args.unshift('-c', join(root, 'helix.toml'));
+const hx = spawn('hx', args, { stdio: 'inherit', env: { ...process.env, ...adapter } });
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(signal, () => hx.kill(signal));
 }
@@ -76,5 +93,6 @@ try {
   process.exitCode = code ?? 1;
 } finally {
   for (const socket of server.clients) socket.terminate();
+  ingress?.close();
   server.close();
 }

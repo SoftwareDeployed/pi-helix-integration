@@ -8,14 +8,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IdeClient, listLockfiles, matchesCwd } from '@ldelossa/pi-ide/client.ts';
 
-test('Helix → pi-ide selection, clear and review refusal', { timeout: 10000 }, async t => {
+const steel = process.env.TEST_STEEL === '1';
+test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selection, clear and review refusal', { timeout: 20000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-helix-'));
   const file = "sample ' $HOME.txt";
   const original = 'first\nhello 🌍\nthird\n';
   writeFileSync(join(dir, file), original);
   process.env.PI_IDE_LOCK_DIR = dir;
   const terminal = spawn('script', ['-qefc',
-    'stty rows 25 cols 90; exec node "$BRIDGE" "$FILE"', '/dev/null'], {
+    'stty rows 25 cols 90; exec node "$BRIDGE" ' + (steel ? '--steel ' : '') + '"$FILE"', '/dev/null'], {
     cwd: dir, env: { ...process.env, BRIDGE: join(import.meta.dirname, 'bridge.mjs'),
       FILE: file, TERM: 'xterm-256color', HOME: dir },
   });
@@ -30,7 +31,10 @@ test('Helix → pi-ide selection, clear and review refusal', { timeout: 10000 },
   terminal.stderr.on('data', chunk => { output += chunk; });
   t.after(() => {
     if (terminal.exitCode === null) terminal.kill();
-    if (!t.passed) t.diagnostic(stripVTControlCharacters(output).slice(-800));
+    if (!t.passed) {
+      t.diagnostic(stripVTControlCharacters(output).replace(/ +/g, ' ').slice(-1200));
+      try { t.diagnostic(readFileSync(join(dir, '.cache/helix/helix.log'), 'utf8').slice(-1500)); } catch {}
+    }
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PI_IDE_LOCK_DIR;
   });
@@ -49,17 +53,22 @@ test('Helix → pi-ide selection, clear and review refusal', { timeout: 10000 },
     terminal.stdin.write(keys);
     return (await notification)[0];
   }
-  const snapshot = await send('jx p');
+  const snapshot = await send(steel ? 'jx:pi-send\r' : 'jx p');
   assert.equal(snapshot.filePath, join(dir, file));
   assert.equal(snapshot.text, 'hello 🌍\n');
   assert.equal(snapshot.selection.start.line, 1);
   assert.equal(snapshot.selection.end.line, 1);
   // Toggle case without saving, then send the entire buffer.
-  const draft = await send('~% p');
+  const draft = await send(steel ? '~%:pi-follow\r' : '~% p');
   assert.equal(draft.text, 'first\nHELLO 🌍\nthird\n');
   assert.equal(draft.selection.start.line, 0);
   assert.equal(draft.selection.end.line, 2);
-  assert.deepEqual(await send(' P'), { cleared: true });
+  if (steel) {
+    const moved = await send('gg');
+    assert.equal(moved.selection.start.line, 0);
+    assert.equal(moved.text, 'f');
+  }
+  assert.deepEqual(await send(steel ? ':pi-clear\r' : ' P'), { cleared: true });
   terminal.stdin.write(':q!\r');
   assert.equal((await exited)[0], 0);
   assert.equal(readFileSync(join(dir, file), 'utf8'), original);
