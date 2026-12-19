@@ -94,11 +94,13 @@
            (set-status! (bridge-request (hash "action" "ask" "prompt" prompt "snapshot" snapshot)))))]))
 
 (define (pi-follow)
+  (bridge-request (hash "action" "follow" "enabled" #t))
   (set! following? #t)
   (pi-send)
   (set-status! "Pi: following selections. :pi-clear to stop"))
 
 (define (pi-clear)
+  (bridge-request (hash "action" "follow" "enabled" #f))
   (set! following? #f)
   (set! sent-range #f)
   (let ([path (source-path)])
@@ -306,4 +308,19 @@
 
 ;; Older running bridges may hot-reload this module before being restarted.
 (when (not (Err? (maybe-get-env-var "PI_HELIX_RPC_SIGNAL")))
-  (start-editor-rpc bridge-request check-draft))
+  (start-editor-rpc bridge-request check-draft)
+  ;; View IDs cannot cross a Steel engine reset. Recover only live documents,
+  ;; never reopen a path or replace an unsaved buffer during initialization.
+  (enqueue-thread-local-callback-with-delay 1
+    (lambda ()
+      (define reply (bridge-request (hash "action" "restore")))
+      (when (starts-with? reply "{")
+        (define state (string->jsexpr reply))
+        (define draft (hash-get state 'preview))
+        (define diff (hash-get state 'comparison))
+        (set! following? (hash-get state 'following))
+        (when (and draft (find-document draft))
+          (set! preview draft)
+          (when (and diff (find-document diff)) (set! comparison diff))
+          (set! review-view (or (visible-view preview) (visible-view comparison)))
+          (set! source-view (visible-view (hash-get state 'source))))))))

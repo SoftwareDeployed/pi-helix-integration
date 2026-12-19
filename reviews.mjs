@@ -75,11 +75,14 @@ function remember(review, text) {
 
 // The target is never written here. A private directory per review preserves
 // the original filename for language detection and isolates same-name files.
-export function createReviews() {
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'pi-review-'));
-  process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
-  const pending = new Map();
-  const awaitingSave = new Map();
+export function createReviews(state = {}) {
+  if (!state.dir) {
+    state.dir = mkdtempSync(join(realpathSync(tmpdir()), 'pi-review-'));
+    state.pending = new Map();
+    state.awaitingSave = new Map();
+    process.once('exit', () => rmSync(state.dir, { recursive: true, force: true }));
+  }
+  const { dir, pending, awaitingSave } = state;
 
   function settle(r, value) {
     const request = r.request;
@@ -152,7 +155,16 @@ export function createReviews() {
     if (staged) reply(result('DIFF_OPENED', revision));
   }
 
-  function decide({ action, preview, dirty, text, row, comparison, backwards }) {
+  function decide({ action, preview, dirty, text, row, comparison, backwards, enabled }) {
+    if (action === 'follow') {
+      state.following = !!enabled;
+      return 'ok';
+    }
+    if (action === 'restore') {
+      const active = [...pending.values()].find(r => r.open);
+      return JSON.stringify({ following: !!state.following, preview: active?.preview ?? false,
+        source: active?.path ?? false, comparison: active ? join(active.folder, 'comparison.diff') : false });
+    }
     if (action === 'review') {
       const next = pending.values().next().value;
       if (!next) return 'No pending Pi review';

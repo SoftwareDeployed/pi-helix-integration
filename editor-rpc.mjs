@@ -58,12 +58,15 @@ function page(path, { text, modified }, { offset = 1, limit = 200, continuation 
 
 // Steel polls a private marker, not a TCP connection on each idle tick.
 // The marker contains no request data. Payloads use the authenticated channel.
-export function createEditorRPC() {
-  const folder = mkdtempSync(join(tmpdir(), 'pi-editor-'));
-  const signal = join(folder, 'ready');
-  const requests = new Map();
-  const tours = new Map();
-  process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
+export function createEditorRPC(state = {}) {
+  if (!state.signal) {
+    const folder = mkdtempSync(join(tmpdir(), 'pi-editor-'));
+    state.signal = join(folder, 'ready');
+    state.requests = new Map();
+    state.tours = new Map();
+    process.once('exit', () => rmSync(folder, { recursive: true, force: true }));
+  }
+  const { signal, requests, tours } = state;
   function settle(id, data, error) {
     const req = requests.get(id);
     if (!req) return;

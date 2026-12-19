@@ -1,5 +1,4 @@
-import { createServer, createConnection } from 'node:net';
-import { once } from 'node:events';
+import { createConnection } from 'node:net';
 
 function ask({ prompt, snapshot }, editor, publish) {
   const path = process.env.PI_HELIX_PROMPT_SOCKET;
@@ -19,8 +18,7 @@ function ask({ prompt, snapshot }, editor, publish) {
 
 // Steel has a built-in TCP writer. Keep this ingress separate from the
 // WebSocket endpoint used by pi-ide and the stock Helix helper.
-export async function listenForSteel(token, publish, decide) {
-  const server = createServer(socket => {
+export function steelConnection(socket, token, publish, decide) {
     let frame = '';
     socket.setTimeout(2000, () => socket.destroy());
     socket.on('error', () => socket.destroy());
@@ -46,8 +44,4 @@ export async function listenForSteel(token, publish, decide) {
       if (typeof payload?.text !== 'string' || !payload.filePath || !payload.selection) return;
       publish(Buffer.byteLength(payload.text) > 65536 ? { cleared: true } : payload);
     });
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return server;
 }

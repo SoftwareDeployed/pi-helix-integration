@@ -15,6 +15,7 @@ test('hunk navigation handles empty drafts, deletion gaps and wraparound', () =>
 });
 import { stripVTControlCharacters } from 'node:util';
 import { spawn } from 'node:child_process';
+import { createConnection } from 'node:net';
 import { once, EventEmitter } from 'node:events';
 import { watch, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -162,6 +163,21 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     assert.equal(marker, 'DIFF_DRAFT');
     assert.equal(text, 'DRAFTtEXT\n');
     assert.notEqual(initial, revision);
+    // Exercise the running bridge, not just a second factory instance. Keep
+    // the same IDE connection and verify the live, unsaved revision survives.
+    const controls = readdirSync(dir).filter(name => /^reload-\d+\.sock$/.test(name));
+    assert.equal(controls.length, 1);
+    if (prompt) controls.push('prompt.sock.reload');
+    for (const name of controls) {
+      const socket = createConnection(join(dir, name));
+      socket.setTimeout(4000, () => socket.destroy(Error('Hot reload timed out')));
+      socket.write('reload\n');
+      let reply = '';
+      for await (const chunk of socket) reply += chunk;
+      assert.equal(reply, 'ok');
+    }
+    assert.deepEqual(await call('getReviewDraft', tab), [marker, revision, text]);
+    assert.equal((await query('readEditorBuffer', { path })).modified, true);
     const replace = expected_revision => call('updateDiff', { ...tab, expected_revision, new_file_contents: 'revised\n' });
     assert.equal((await replace(initial))[0], 'DIFF_STALE');
     assert.equal((await replace(revision))[0], 'DIFF_UPDATED');

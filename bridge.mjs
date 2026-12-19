@@ -6,16 +6,38 @@ import { join, resolve, delimiter } from 'node:path';
 import { spawn } from 'node:child_process';
 import { WebSocketServer, WebSocket } from 'ws';
 
-import { listenForSteel } from './steel.mjs';
+import { createServer } from 'node:net';
+import { chmodSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 const args = process.argv.slice(2);
 const steel = args[0] === '--steel';
 if (steel) args.shift();
-const reviewModule = steel ? await import('./reviews.mjs') : null;
-const reviews = reviewModule?.createReviews();
-const editorModule = steel ? await import('./editor-rpc.mjs') : null;
-const editor = editorModule?.createEditorRPC();
-const tools = steel ? [...reviewModule.reviewTools, ...editorModule.editorTools] : [];
+// Connections, temporary directories and outstanding requests belong to this
+// host. Only replace handlers once the whole candidate generation is ready.
+const reviewState = {}, editorState = {};
+let reviews, editor, reviewModule, steelConnection, tools = [];
+let loading;
+async function loadHandlers() {
+  const modules = ['reviews.mjs', 'editor-rpc.mjs', 'steel.mjs'];
+  const [review, rpc, ingress] = await Promise.all(modules.map(file => {
+    const url = new URL(file, import.meta.url);
+    url.search = createHash('sha256').update(readFileSync(url)).digest('hex');
+    return import(url.href);
+  }));
+  const nextReviews = review.createReviews(reviewState);
+  const nextEditor = rpc.createEditorRPC(editorState);
+  const nextTools = [...review.reviewTools, ...rpc.editorTools];
+  if (![nextReviews.call, nextReviews.disconnect, nextReviews.decide, nextEditor.call,
+    nextEditor.disconnect, nextEditor.exchange, ingress.steelConnection].every(fn => typeof fn === 'function') ||
+    nextEditor.signal !== editorState.signal) throw Error('Incompatible bridge handlers');
+  reviews = nextReviews;
+  editor = nextEditor;
+  reviewModule = review;
+  steelConnection = ingress.steelConnection;
+  tools = nextTools;
+}
+if (steel) await loadHandlers();
 const authToken = randomUUID();
 const server = new WebSocketServer({
   host: '127.0.0.1', port: 0, maxPayload: 4 * 1024 * 1024,
@@ -100,8 +122,33 @@ server.on('connection', (socket, request) => {
 
 const root = import.meta.dirname;
 const token = randomUUID();
-const ingress = steel ? await listenForSteel(token, publish, payload =>
-  ['poll', 'reply'].includes(payload.action) ? editor.exchange(payload) : reviews.decide(payload)) : null;
+const ingress = steel ? createServer(socket => steelConnection(socket, token, publish, payload =>
+  ['poll', 'reply'].includes(payload.action) ? editor.exchange(payload) : reviews.decide(payload))) : null;
+if (ingress) {
+  ingress.listen(0, '127.0.0.1');
+  await once(ingress, 'listening');
+}
+// A private per-process socket, never a WebSocket method available to IDE clients.
+const control = steel && process.env.PI_IDE_LOCK_DIR ? createServer(socket => {
+  socket.on('error', () => socket.destroy());
+  socket.setTimeout(5000, () => socket.destroy());
+  socket.once('data', async data => {
+    if (data.toString().trim() !== 'reload') return socket.destroy();
+    if (loading) return socket.end('Reload in progress');
+    try {
+      loading = loadHandlers();
+      await loading;
+      socket.end('ok');
+    } catch (err) { socket.end(`Bridge reload failed: ${err.message}`); }
+    finally { loading = undefined; }
+  });
+}) : null;
+if (control) {
+  const path = join(directory, `reload-${process.pid}.sock`);
+  control.listen(path);
+  await once(control, 'listening');
+  chmodSync(path, 0o600);
+}
 const adapter = steel ? {
   PI_HELIX_RPC_SIGNAL: editor.signal,
   HELIX_STEEL_CONFIG: join(root, 'steel'),
@@ -121,6 +168,7 @@ try {
   process.exitCode = code ?? 1;
 } finally {
   for (const socket of server.clients) socket.terminate();
+  control?.close();
   ingress?.close();
   server.close();
 }
