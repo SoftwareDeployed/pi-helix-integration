@@ -7,7 +7,7 @@ Share unsaved selections from [Helix](https://helix-editor.com/) with [pi-ide](h
 Requires a Unix shell, `hx` on PATH, Node.js 22.19+ and Pi. In this checkout:
 
 ```sh
-npm ci --omit=dev --legacy-peer-deps
+npm ci --legacy-peer-deps
 ```
 
 ## Stock Helix
@@ -49,34 +49,50 @@ From your project, run `node /absolute/path/to/pi-helix-integration/bridge.mjs -
 | `:pi-send What does this code do?` | Submit a question with the selection. Quotes optional. Requires the prompt receiver below. |
 | `:pi-follow` | Send now and on selection changes, including cursor movement. |
 | `:pi-clear` | Stop following and clear Pi's snapshot. |
-| `:pi-review` | Open the oldest pending proposal as a unified diff in a vertical split. |
-| `:pi-accept` | Approve the proposal from its preview buffer. |
-| `:pi-reject` | Reject the proposal from its preview buffer. |
+| `:pi-review` | Open the oldest pending proposal as an editable source split. |
+| `:pi-diff` | Compare the current draft to its original, or return to editing. |
+| `:pi-accept` | Approve the contents of the editable draft, including unsaved changes. |
+| `:pi-reject` | Discard the proposal and your edits to it. |
+| `:pi-status` | Show diagnostic counts for the focused buffer and review state. |
 
 Following is off at startup. **While following, navigating into other buffers can share their contents.** Turn it off before opening sensitive files. The Scheme code uses Helix's selection and rope APIs and writes JSON to a separate token-authenticated loopback TCP listener owned by the launcher.
 
 ### Development workspace
 
-On Linux with tmux, Steel Helix and Pi installed, run `npm ci --legacy-peer-deps` and `bash bin/pi-hx` from this checkout. The launcher loads the repository's `tmux.conf` on a private server, enables pi-ide and `helix-prompts.ts`, and pairs them through a private socket. Questions include the selected text in Pi's conversation history. Use a unique `PI_HX_SESSION` for each independent workspace. Restart both processes after changing the plugin or bridge; reattaching alone reloads only tmux settings.
+On Linux with tmux, Steel Helix and Pi installed, run `npm ci --legacy-peer-deps` and `bash bin/pi-hx` from this checkout. The launcher loads the repository's `tmux.conf` on a private server, enables pi-ide and `helix-prompts.ts`, and pairs them through a private socket. Questions include the selected text in Pi's conversation history. Use a unique `PI_HX_SESSION` for each independent workspace. Reattaching alone reloads only tmux settings.
 
 - `Alt-h/j/k/l` moves left/down/up/right from either pane. In Pi, `Ctrl-h/j/k/l` also moves when a neighbor exists. Helix keeps its Ctrl bindings, including insert-mode Backspace and newline.
 - `F12` is the tmux prefix: `F12 o` switches panes, `F12 c` opens a shell, `F12 d` detaches. `Ctrl-b` remains Page Up in Helix.
 - To use a separate terminal for each pane, run `bash bin/pi-hx editor` and `bash bin/pi-hx pi` with the same session name.
 
+### Hot reload on Linux
+
+From another terminal (or `F12 c`), run `pi-hx reload` to reload the Scheme plugin and tmux configuration in the running workspace. Use `bash bin/pi-hx` instead of `pi-hx` if the launcher isn't on your PATH. For a named workspace, set the same `PI_HX_SESSION` as at launch.
+
+Run `pi-hx watch` in the foreground for automatic reloads on save. It watches `steel/helix.scm`, `steel/init.scm` and `tmux.conf`, waits 500 ms for writes to settle, and reloads only the affected component. Stop with Ctrl-C. Only watch trusted checkouts: saved Scheme and tmux code executes locally.
+
+Helix's SIGUSR1 config refresh keeps buffers and the Pi process open, but resets Scheme state. Finish active reviews before reloading, and re-enable `:pi-follow` if needed. If a preview was open, use `:pi-review` to reopen the pending proposal. Check the Helix status line for reload errors. Node bridge and Pi extension changes are not watched; restart the affected process for those changes.
+
 ### Reviewing a Pi edit
 
-With Steel connected, ask Pi to edit a workspace file using its `edit` or `write` tool. When Pi reports a pending review, run `:pi-review`. Read the diff and use `:pi-accept` or `:pi-reject` in that split. After either decision the next queued diff opens automatically. A blocked approval leaves the current proposal open. This is the legacy pi-ide `openDiff` protocol, not in-place draft revision.
+With Steel connected, ask Pi to edit a workspace file using its `edit` or `write` tool. When Pi reports a pending review, run `:pi-review`. Edit the proposed source in the new split with ordinary Helix commands. `:pi-diff` shows a unified comparison snapshot; use it again to return to the draft. Accept or reject from the draft. The next queued review opens automatically. A blocked approval leaves the draft open. `:w` saves the temporary draft only, not the original. The legacy `openDiff` flow is still supported. Staged `openReview` proposals can be read and revised via `getReviewDraft` and `updateDiff`; stale revisions are refused.
 
-**Approval returns the original proposal to Pi; only Pi writes the source.** Helix automatically reloads the matching clean buffer once the file on disk matches the approved text. If the save cannot be confirmed within about three seconds or you start editing before refresh, the buffer is left alone. Check Pi's save result and your local edits before using `:reload` manually. Approval is blocked for a dirty source or preview and if the file changed on disk. Do not edit or save the preview. Closing its buffer (`:bc`) rejects; closing only a view can leave the buffer pending.
+**Approval returns the current draft to Pi; only Pi writes the target through review.** Helix automatically reloads the matching clean buffer once the file on disk matches the approved text. If the save cannot be confirmed within about three seconds or you start editing before refresh, the buffer is left alone. Check Pi's save result and your local edits before using `:reload` manually. Approval is blocked for a dirty original or if it changed on disk. Closing the draft buffer (`:bc`, or `:bc!` to discard unsaved edits) rejects; closing only a view can leave the draft pending.
 
 Reviews support up to eight pending workspace text files (UTF-8, 256 KiB per version), not symlinks or renames. Temporary previews live in a private directory and are removed on resolution, disconnect or normal shutdown.
+
+## Experimental editor requests (Steel only)
+
+The bridge queues requests and Steel checks a local marker every 100 ms. Restart the bridge and Helix together when installing this version. The editor advertises workspace buffer reads, visible documents, navigation and walkthroughs with short status-line notes. `readEditorBuffer` can share unsaved text from loaded workspace documents, even when selection following is off. Only connect trusted Pi sessions. Buffer reads are capped at 524,288 characters and returned in revision-bound pages.
+
+The LSP adapter targets the focused file only. It lists attached servers and attempts read-only queries (symbols, hover, definitions, declarations, implementations, references, highlights and signature help). Server capabilities vary. No LSP edits or commands are executed. Steel provides diagnostic counts, not full messages or locations; use `:pi-status` for counts. Native synchronized diff highlighting, inline deletion decorations and floating walkthrough panels are not implemented.
 
 ## Limits
 
 - Only send text you want included in Pi's model context. All Pi clients connected to this bridge receive it. The snapshot stays in Pi until replaced, cleared or disconnected. There is no replay on connection.
 - Use a named buffer and a single selection up to 64 KiB. The stock adapter keeps only the primary selection and leaves it facing forward. The Scheme plugin reads the primary range without changing it. Line numbers are for display, not edit coordinates.
 - In stock mode the launcher uses `helix.toml` instead of your normal config. Its shell adapter handles selection metadata as data and delegates other commands to `sh -c`. Text travels on stdin.
-- Stock Helix is selection-only and rejects reviews. Neither adapter provides diagnostics, live buffer reads or navigation. Review applies to pi-ide's connected edit/write tools only; it does not sandbox shell commands or other tools.
+- Stock Helix is selection-only and rejects reviews. Review applies to pi-ide's connected edit/write tools only; it does not sandbox shell commands or other tools.
 
 ## How it works
 

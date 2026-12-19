@@ -56,7 +56,8 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
   t.after(() => client.close());
   client.onNotification = (method, params) => events.emit(method, params);
   await client.connect();
-  assert.equal(client.supportsReviews, false);
+  assert.equal(client.supportsReviews, steel);
+  assert.equal(client.supportsDrafts, steel);
   assert.equal(client.supportsTool('openDiff'), steel);
   if (!steel) await assert.rejects(client.callTool('openDiff', {}, 1000), /Selection only/);
   async function send(keys) {
@@ -100,6 +101,47 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     assert.ok(!request.includes('<editor>'), 'Pi retained editor context after clearing');
   }
   if (steel) {
+    const call = async (name, args = {}) => (await client.callTool(name, args, 3500)).content.map(c => c.text);
+    const query = async (name, args) => JSON.parse((await call(name, args))[0]);
+    const path = join(dir, file);
+    const page = await query('readEditorBuffer', { path, offset: 2, limit: 1 });
+    assert.equal(page.text, 'HELLO 🌍\n');
+    assert.equal(page.modified, true);
+    assert.equal(page.nextOffset, 3);
+    assert.ok((await query('getOpenEditorTabs')).some(tab => tab.isActive && tab.isDirty));
+    await assert.rejects(call('readEditorBuffer', { path: '../outside.txt' }), /Outside workspace/);
+    assert.deepEqual(await call('revealFile', { path, line: 2, column: 2 }), ['FILE_REVEALED']);
+    assert.ok(Array.isArray((await query('lspRequest', { path, operation: 'servers' })).result));
+    await assert.rejects(call('lspRequest', { path, operation: 'rename' }), /read-only/);
+    const tour = { id: 'test', title: 'Tour', show_notes: true, expectedRevision: 0,
+      stops: [{ path, line: 1, note: 'First' }, { path, line: 3, note: 'Last' }] };
+    assert.equal((await call('startWalkthrough', tour))[0], 'WALKTHROUGH_STARTED');
+    const move = (action, expectedRevision) => call('navigateWalkthrough', { id: tour.id, action, expectedRevision });
+    assert.equal((await move('next', 0))[0], 'WALKTHROUGH_STALE');
+    assert.equal(JSON.parse((await move('next', 1))[1]).line, 3);
+    assert.equal(JSON.parse((await move('end', 2))[1]).ended, true);
+
+    const tab = { tab_name: 'editable' };
+    const targetPath = join(dir, 'editable.js');
+    const [opened, initial] = await call('openReview', { ...tab, old_file_path: targetPath,
+      new_file_path: targetPath, old_file_contents: '', new_file_contents: 'draftText\n' });
+    assert.equal(opened, 'DIFF_OPENED');
+    await typeUntil(':pi-review\r', /draftText/);
+    await typeUntil('%~', /DRAFTtEXT/);
+    const [marker, revision, text] = await call('getReviewDraft', tab);
+    assert.equal(marker, 'DIFF_DRAFT');
+    assert.equal(text, 'DRAFTtEXT\n');
+    assert.notEqual(initial, revision);
+    const replace = expected_revision => call('updateDiff', { ...tab, expected_revision, new_file_contents: 'revised\n' });
+    assert.equal((await replace(initial))[0], 'DIFF_STALE');
+    assert.equal((await replace(revision))[0], 'DIFF_UPDATED');
+    assert.equal((await call('getReviewDraft', tab))[2], 'revised\n');
+    await typeUntil(':pi-diff\r', /comparisononly/);
+    await typeUntil(':pi-diff\r', /revised/);
+    const resolution = once(events, 'review_resolved', { signal: AbortSignal.timeout(4000) });
+    await typeUntil('%~:pi-accept\r', /approved/);
+    assert.deepEqual((await resolution)[0], { ...tab, status: 'FILE_SAVED', text: 'REVISED\n' });
+    assert.ok(!readdirSync(dir).includes('editable.js'));
     // Start three proposals before opening the split. Only one :pi-review.
     // Helix only repaints changed cells. Use labels with no shared letters
     // so the PTY stream contains the entire new label on each transition.
@@ -122,7 +164,7 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
         tab_name: tab, old_file_path: path, new_file_path: path, new_file_contents: 'replacement\n',
       }, 4000);
       await client.request('ping', {}, 1000);
-      await typeUntil(':pi-review\r', /\+replacement/);
+      await typeUntil(':pi-review\r', /replacement/);
       if (tab === 'dirty') await typeUntil(':pi-accept\r', /Unsavedchanges/);
       if (tab === 'stale') {
         writeFileSync(path, 'external edit\n');
@@ -148,7 +190,7 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
       await typeUntil(':open pi-write.txt\r', /before/);
       await prompt({ id: 1, path: target, content: 'approved\n' });
       assert.equal(readFileSync(target, 'utf8'), 'before\n');
-      await typeUntil(':pi-review\r', /\+approved/);
+      await typeUntil(':pi-review\r', /approved/);
       const watcher = watch(target);
       try {
         const changed = once(watcher, 'change', { signal: AbortSignal.timeout(3000) });
@@ -166,7 +208,7 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
       } while (Date.now() < deadline);
       assert.equal(buffer.text, 'approved\n', 'Helix did not refresh the open source buffer');
       await prompt({ id: 2, path: target, content: 'discarded\n' });
-      await typeUntil(':pi-review\r', /\+discarded/);
+      await typeUntil(':pi-review\r', /discarded/);
       await typeUntil(':pi-reject\r', /rejected/);
       assert.equal(readFileSync(target, 'utf8'), 'approved\n');
     }

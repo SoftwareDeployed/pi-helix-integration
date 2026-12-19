@@ -15,10 +15,20 @@ case "${1:-start}" in
   editor)
     shift
     if (( ! $# )); then set -- steel/helix.scm bridge.mjs reviews.mjs README.md; fi
+    # This Helix build tolerates a missing config on startup, but SIGUSR1
+    # reload requires a readable TOML file. Use an empty private default.
+    if [[ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/helix/config.toml" ]]; then
+      if [[ ! -e "$PI_IDE_LOCK_DIR/default.toml" ]]; then
+        (umask 077; set -C; : > "$PI_IDE_LOCK_DIR/default.toml")
+      fi
+      set -- -c "$PI_IDE_LOCK_DIR/default.toml" "$@"
+    fi
     exec node "$repo/bridge.mjs" --steel "$@" ;;
   pi)
     shift
     exec pi --no-extensions --no-mcp -e "$repo/node_modules/@ldelossa/pi-ide/index.ts" -e "$repo/helix-prompts.ts" "$@" ;;
+  reload|watch)
+    exec node "$repo/reload.mjs" "$name" "$1" ;;
   test)
     TEST_PI=1 exec npm run test:steel ;;
   start|--detached)
@@ -32,5 +42,5 @@ case "${1:-start}" in
     if [[ "${1:-}" == --detached ]]; then exit 0; fi
     unset TMUX
     exec "${mux[@]}" attach-session -t dev ;;
-  *) echo 'Usage: pi-hx [editor [files...] | pi [options...] | test | --detached]' ;;
+  *) echo 'Usage: pi-hx [editor [files...] | pi [options...] | reload | watch | test | --detached]' ;;
 esac

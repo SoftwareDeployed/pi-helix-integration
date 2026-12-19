@@ -27,7 +27,8 @@ export async function listenForSteel(token, publish, decide) {
     socket.setEncoding('utf8');
     socket.on('data', chunk => {
       frame += chunk;
-      if (frame.length > 512 * 1024) return socket.destroy();
+      // Draft and buffer replies can contain JSON-escaped Unicode and controls.
+      if (frame.length > 4 * 1024 * 1024) return socket.destroy();
       if (!frame.includes('\n')) return;
       let message;
       try { message = JSON.parse(frame); } catch { return socket.destroy(); }

@@ -6,7 +6,9 @@
 (require-builtin helix/core/text)
 (require-builtin steel/tcp)
 
-(provide pi-send pi-clear pi-follow pi-review pi-accept pi-reject)
+(require "editor-rpc.scm")
+(provide pi-send pi-clear pi-follow pi-review pi-accept pi-reject pi-diff pi-status)
+(define comparison #f)
 
 (define preview #f)
 (define following? #f)
@@ -76,7 +78,10 @@
 (define (review-request action path)
   (define dirty
     (map editor-document->path (filter editor-document-dirty? (editor-all-documents))))
-  (bridge-request (hash "action" action "preview" path "dirty" dirty)))
+  (if (or (equal? action "accept") (equal? action "diff"))
+      (bridge-request (hash "action" action "preview" path "dirty" dirty
+                            "text" (document-text (find-document path))))
+      (bridge-request (hash "action" action "preview" path "dirty" dirty))))
 
 (define (bridge-request payload)
   (define stream (tcp-connect address))
@@ -92,15 +97,59 @@
     (trim reply)))
 
 (define (pi-review)
-  (open-next "No pending Pi review"))
+  (if (and preview (find-document preview) (path-exists? preview))
+      (cmd.open preview)
+      (open-next "No pending Pi review")))
+
+;; Compare the live draft on demand. Never parse a patch as editable source.
+(define (pi-diff)
+  (cond
+    [(and comparison (equal? comparison (hx.cx->current-file)))
+     (cmd.buffer-close!)
+     (set! comparison #f)
+     (when preview (cmd.open preview))]
+    [(and preview (equal? preview (hx.cx->current-file)))
+     (define path (review-request "diff" preview))
+     (if (starts-with? path "/")
+         (begin
+           (set! comparison path)
+           (cmd.open path)
+           (editor-document-reload (find-document path))
+           (set-status! "Pi: comparison only. :pi-diff returns to the editable draft"))
+         (set-status! path))]
+    [else (set-status! "Focus the Pi draft first")]))
+
+(define (pi-status)
+  (define doc (editor->doc-id (editor-focus)))
+  (define counts (editor-document-diagnostic-counts doc))
+  (set-status! (string-append "Pi | diagnostics [hint,info,warn,error] "
+                              (value->jsexpr-string counts)
+                              (if preview " | review active" ""))))
+
+;; Capture unsaved edits and validate the revision on the editor thread.
+(define (check-draft)
+  (when (and preview (path-exists? (string-append preview ".pi-request")))
+    (define doc (find-document preview))
+    (when doc
+      (define result (bridge-request (hash "action" "draft" "preview" preview
+                                           "text" (document-text doc))))
+      (when (equal? result "reload")
+        (editor-document-reload doc)
+        (bridge-request (hash "action" "applied" "preview" preview
+                              "text" (document-text doc)))
+        (set-status! "Pi updated the editable draft")))))
 
 (define (open-next empty-message)
   (define result (review-request "review" ""))
   (if (starts-with? result "/")
       (begin
         (set! preview result)
-        (cmd.vsplit result)
-        (set-status! "Pi: :pi-accept or :pi-reject"))
+        (let ([target (review-request "target" preview)])
+          (when (and (starts-with? target "/") (path-exists? target)
+                     (not (equal? target (hx.cx->current-file))))
+            (cmd.open target))
+          (cmd.vsplit result)
+          (set-status! (string-append "Pi draft: " target " | :pi-diff :pi-accept :pi-reject"))))
       (set-status! (if (equal? result "No pending Pi review") empty-message result))))
 
 ;; The openDiff reply authorizes the write; it does not confirm it.
@@ -148,3 +197,7 @@
 
 (register-hook 'selection-did-change
                (lambda (_view) (when following? (send-current ""))))
+
+;; Older running bridges may hot-reload this module before being restarted.
+(when (not (Err? (maybe-get-env-var "PI_HELIX_RPC_SIGNAL")))
+  (start-editor-rpc bridge-request check-draft))
