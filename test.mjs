@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { startPi } from './pi-test.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { spawn } from 'node:child_process';
 import { once, EventEmitter } from 'node:events';
@@ -53,6 +54,7 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selection, clear and revie
     terminal.stdin.write(keys);
     return (await notification)[0];
   }
+  const prompt = process.env.TEST_PI === '1' ? await startPi(t, dir) : null;
   const snapshot = await send(steel ? 'jx:pi-send\r' : 'jx p');
   assert.equal(snapshot.filePath, join(dir, file));
   assert.equal(snapshot.text, 'hello 🌍\n');
@@ -63,12 +65,22 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selection, clear and revie
   assert.equal(draft.text, 'first\nHELLO 🌍\nthird\n');
   assert.equal(draft.selection.start.line, 0);
   assert.equal(draft.selection.end.line, 2);
+  if (prompt) {
+    const request = await prompt();
+    assert.ok(request.includes('<editor>'), 'Pi did not inject editor context');
+    assert.ok(request.includes(draft.filePath), 'Pi omitted the active file');
+    assert.ok(request.includes('HELLO 🌍'), 'Pi omitted the unsaved selection');
+  }
   if (steel) {
     const moved = await send('gg');
     assert.equal(moved.selection.start.line, 0);
     assert.equal(moved.text, 'f');
   }
   assert.deepEqual(await send(steel ? ':pi-clear\r' : ' P'), { cleared: true });
+  if (prompt) {
+    const request = await prompt();
+    assert.ok(!request.includes('<editor>'), 'Pi retained editor context after clearing');
+  }
   terminal.stdin.write(':q!\r');
   assert.equal((await exited)[0], 0);
   assert.equal(readFileSync(join(dir, file), 'utf8'), original);
