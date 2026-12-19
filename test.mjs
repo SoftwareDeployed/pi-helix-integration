@@ -181,6 +181,11 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     await call('openReview', { ...hunks, old_file_path: source, new_file_path: source,
       old_file_contents: before, new_file_contents: 'first\nnew\nkeep\nlast\n' });
     await typeUntil(':pi-review\r', /hunks\.txt/);
+    // Re-enter from the source pane. The draft must not replace the source.
+    terminal.stdin.write('\x17h');
+    assert.ok((await query('getOpenEditorTabs')).some(t => t.uri.endsWith('/hunks.txt') && t.isActive));
+    terminal.stdin.write(':pi-review\r');
+    assert.ok((await query('getOpenEditorTabs')).some(t => t.uri.endsWith('/hunks.txt') && !t.isActive));
     await typeUntil(':pi-next-hunk\r', /Pihunk1\/2\|\+1-1\|line2/);
     await typeUntil('~', /NEW/);
     assert.equal((await call('getReviewDraft', hunks))[2], 'first\nNEW\nkeep\nlast\n');
@@ -200,11 +205,21 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     });
     await client.request('ping', {}, 1000);
     await typeUntil(':pi-review\r', /alpha/);
+    // Give the review split its own buffer history before cycling. Plain
+    // :buffer-close! would leave that buffer visible and leak another split.
+    writeFileSync(join(dir, 'detour.txt'), 'detourMarker\n');
+    await typeUntil(':open detour.txt\r', /detourMarker/);
+    await typeUntil(':pi-review\r', /alpha/);
     await typeUntil(':pi-accept\r', /storm/);
     await typeUntil(':pi-reject\r', /quick/);
-    await typeUntil(':pi-reject\r', /rejected/);
+    await typeUntil(':open detour.txt\r', /detourMarker/);
+    await typeUntil(':pi-review\r', /quick/);
+    await typeUntil(':pi-accept\r', /approved/);
     assert.deepEqual((await Promise.all(queued)).map(r => r.content[0].text),
-      ['FILE_SAVED', 'DIFF_REJECTED', 'DIFF_REJECTED']);
+      ['FILE_SAVED', 'DIFF_REJECTED', 'FILE_SAVED']);
+    const remaining = await query('getOpenEditorTabs');
+    assert.equal(remaining.length, 1);
+    assert.ok(remaining[0].isActive && remaining[0].uri.endsWith('/hunks.txt'));
     async function review(tab, keys, target = file) {
       const path = join(dir, target);
       const result = client.callTool('openDiff', {

@@ -11,6 +11,8 @@
 (define comparison #f)
 
 (define preview #f)
+(define review-view #f)
+(define source-view #f)
 (define following? #f)
 (define last-snapshot #f)
 ;; A one-shot selection expires when the range changes. Never send the new
@@ -125,10 +127,28 @@
     (close-input-port in)
     (trim reply)))
 
+;; Never dereference a remembered ViewId: the user may have closed the split.
+(define (visible-view path)
+  (define doc (and path (find-document path)))
+  (and doc (editor-doc-in-view? doc)))
+
+(define (show-review path)
+  (define view (visible-view path))
+  (cond
+    [view (editor-set-focus! view)]
+    [(and review-view (equal? review-view (editor-focus))) (cmd.open path)]
+    [else
+     (set! source-view (editor-focus))
+     (cmd.vsplit path)
+     (when (equal? path (hx.cx->current-file)) (set! review-view (editor-focus)))]))
+
 (define (pi-review)
-  (if (and preview (find-document preview) (path-exists? preview))
-      (cmd.open preview)
-      (open-next "No pending Pi review")))
+  (cond
+    [(visible-view comparison)
+     (editor-set-focus! (visible-view comparison))
+     (pi-diff)]
+    [(and preview (find-document preview) (path-exists? preview)) (show-review preview)]
+    [else (open-next "No pending Pi review")]))
 
 ;; Compare the live draft on demand. Never parse a patch as editable source.
 (define (pi-diff)
@@ -136,7 +156,7 @@
     [(and comparison (equal? comparison (hx.cx->current-file)))
      (cmd.buffer-close!)
      (set! comparison #f)
-     (when preview (cmd.open preview))]
+     (when preview (show-review preview))]
     [(and preview (equal? preview (hx.cx->current-file)))
      (define path (review-request "diff" preview))
      (if (starts-with? path "/")
@@ -205,10 +225,11 @@
       (begin
         (set! preview result)
         (let ([target (review-request "target" preview)])
-          (when (and (starts-with? target "/") (path-exists? target)
-                     (not (equal? target (hx.cx->current-file))))
-            (cmd.open target))
-          (cmd.vsplit result)
+          (unless (visible-view result)
+            (when (and (starts-with? target "/") (path-exists? target)
+                       (not (equal? target (hx.cx->current-file))))
+              (cmd.open target)))
+          (show-review result)
           (set-status! (string-append "Pi draft: " target " | :pi-diff :pi-accept :pi-reject"))))
       (set-status! (if (equal? result "No pending Pi review") empty-message result))))
 
@@ -231,14 +252,29 @@
          (refresh-approved preview-path (- attempts 1))]
         [else (set-status! "Pi: save not confirmed; buffer unchanged")]))))
 
+;; :buffer-close! alone can restore an older buffer inside the review split.
+;; Close the owned view first, but only if another view is demonstrably live.
+(define (finish-review path)
+  (define views (filter (lambda (v) (and v (not (equal? v (editor-focus)))))
+                        (map editor-doc-in-view? (editor-all-documents))))
+  (define original (filter (lambda (v) (equal? v source-view)) views))
+  (set! preview #f)
+  (when (and review-view (equal? review-view (editor-focus)) (not (null? views)))
+    (cmd.quit)
+    (unless (null? original) (editor-set-focus! (car original))))
+  (set! review-view #f)
+  (set! source-view #f)
+  (when (and comparison (find-document comparison)) (cmd.buffer-close! comparison))
+  (set! comparison #f)
+  (when (find-document path) (cmd.buffer-close! path)))
+
 (define (decide action)
   (define path (hx.cx->current-file))
   (if (and preview (equal? preview path))
       (let ([result (review-request action path)])
         (if (equal? result "ok")
             (begin
-              (set! preview #f)
-              (cmd.buffer-close!)
+              (finish-review path)
               (when (equal? action "accept") (refresh-approved path 30))
               (open-next (if (equal? action "accept")
                              "Pi review approved"
@@ -253,7 +289,9 @@
                (lambda (event)
                  (when (and preview (equal? preview (doc-closed-path event)))
                    (review-request "reject" preview)
-                   (set! preview #f))))
+                   (set! preview #f)
+                   (set! review-view #f)
+                   (set! source-view #f))))
 
 (define (selection-changed _view)
   (cond
