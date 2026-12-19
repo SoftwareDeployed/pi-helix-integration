@@ -166,7 +166,7 @@
            (set! comparison path)
            (cmd.open path)
            (editor-document-reload (find-document path))
-           (set-status! "Pi: comparison only. :pi-diff returns to the editable draft"))
+           (when (equal? path (hx.cx->current-file)) (visit-hunk #f #t)))
          (set-status! path))]
     [else (set-status! "Focus the Pi draft first")]))
 
@@ -192,7 +192,8 @@
            (cmd.goto-line (+ row 1))
            (when (> end start)
              (hx.set-current-selection-object! (hx.range->selection (hx.range end start))))
-           (set-status! (hash-get stop 'note)))
+           (set-status! (string-append (hash-get stop 'note)
+                                       (if diff? " | comparison only: :pi-diff to return" " | editable draft"))))
          (set-status! reply))]
     [else (set-status! "Focus the Pi draft or comparison first")]))
 
@@ -228,13 +229,10 @@
   (if (starts-with? result "/")
       (begin
         (set! preview result)
-        (let ([target (review-request "target" preview)])
-          (unless (visible-view result)
-            (when (and (starts-with? target "/") (path-exists? target)
-                       (not (equal? target (hx.cx->current-file))))
-              (cmd.open target)))
-          (show-review result)
-          (when (equal? result (hx.cx->current-file)) (visit-hunk #f #t))))
+        ;; The invoking pane belongs to the user, not to the review queue.
+        ;; :pi-diff provides the original comparison inside the review pane.
+        (show-review result)
+        (when (equal? result (hx.cx->current-file)) (visit-hunk #f #t)))
       (set-status! (if (equal? result "No pending Pi review") empty-message result))))
 
 ;; The openDiff reply authorizes the write; it does not confirm it.
@@ -275,15 +273,13 @@
 (define (decide action)
   (define path (hx.cx->current-file))
   (if (and preview (equal? preview path))
-      (let* ([target (review-request "target" path)]
-             [result (review-request action path)])
+      (let ([result (review-request action path)])
         (if (equal? result "ok")
             (let ([next (review-request "review" "")])
               (when (equal? action "accept") (refresh-approved path 30))
-              ;; Keep the source view untouched for successive drafts of the
-              ;; same file. Replace only the owned split, then retire its old buffer.
-              (if (and (starts-with? next "/") (equal? target (review-request "target" next))
-                       (equal? review-view (editor-focus)) (visible-view target)
+              ;; Reuse the owned split across the entire queue, regardless of
+              ;; target path. Only close the split once the queue is empty.
+              (if (and (starts-with? next "/") (equal? review-view (editor-focus))
                        (not comparison) (not (visible-view next)))
                   (begin
                     (set! preview next)
