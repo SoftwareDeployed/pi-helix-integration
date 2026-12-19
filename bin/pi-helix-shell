@@ -1,0 +1,5 @@
+#!/bin/sh
+case "$1" in
+  'pi-selection '*|pi-clear) exec node "$(dirname "$0")/../send.mjs" "$1" ;;
+  *) exec sh -c "$1" ;;
+esac

@@ -1,0 +1,7 @@
+# The wrapper passes metadata as a single argument, never as shell code.
+[editor]
+shell = ["pi-helix-shell"]
+
+[keys.normal.space]
+p = ["keep_primary_selection", "ensure_selections_forward", "flip_selections", ":pipe-to pi-selection %{cursor_line} %{cursor_column} %{buffer_name}", "flip_selections"]
+P = ":sh pi-clear"
