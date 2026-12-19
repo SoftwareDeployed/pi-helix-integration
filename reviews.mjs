@@ -182,6 +182,7 @@ export function createReviews(state = {}) {
     if (!r) return 'No pending review for this buffer';
     if (action === 'reject') { finish(r, false); return 'ok'; }
     if (action === 'target') return r.path;
+    if (action === 'label') return `${relative(process.cwd(), r.path)} | ${pending.size} pending`;
     if (!valid(text)) return 'Draft must be UTF-8 text up to 256 KiB';
     if (action === 'hunk') {
       const stop = reviewHunk(r.base ?? '', text, comparison, row, backwards);

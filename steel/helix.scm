@@ -193,7 +193,8 @@
            (when (> end start)
              (hx.set-current-selection-object! (hx.range->selection (hx.range end start))))
            (set-status! (string-append (hash-get stop 'note)
-                                       (if diff? " | comparison only: :pi-diff to return" " | editable draft"))))
+                                       (if diff? " | comparison only: :pi-diff to return" " | editable draft")
+                                       (if first? (string-append " | " (review-request "label" preview)) ""))))
          (set-status! reply))]
     [else (set-status! "Focus the Pi draft or comparison first")]))
 
