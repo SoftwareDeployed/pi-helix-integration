@@ -196,19 +196,41 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     writeFileSync(source, before);
     await call('openReview', { ...hunks, old_file_path: source, new_file_path: source,
       old_file_contents: before, new_file_contents: 'first\nnew\nkeep\nlast\n' });
-    await typeUntil(':pi-review\r', /hunks\.txt/);
+    await typeUntil(':pi-review\r', /Pihunk1\/2\|\+1-1\|line2/);
     // Re-enter from the source pane. The draft must not replace the source.
     terminal.stdin.write('\x17h');
     assert.ok((await query('getOpenEditorTabs')).some(t => t.uri.endsWith('/hunks.txt') && t.isActive));
     terminal.stdin.write(':pi-review\r');
     assert.ok((await query('getOpenEditorTabs')).some(t => t.uri.endsWith('/hunks.txt') && !t.isActive));
-    await typeUntil(':pi-next-hunk\r', /Pihunk1\/2\|\+1-1\|line2/);
+    // Refocusing must keep the first hunk selected without a navigation command.
     await typeUntil('~', /NEW/);
     assert.equal((await call('getReviewDraft', hunks))[2], 'first\nNEW\nkeep\nlast\n');
     await typeUntil(':pi-next-hunk\r', /Pihunk2\/2\|\+0-1\|line4/);
     await typeUntil(':pi-prev-hunk\r', /Pihunk1\/2\|\+1-1\|line2/);
     await typeUntil(':pi-reject\r', /rejected/);
     assert.equal(readFileSync(source, 'utf8'), before);
+
+    // Two queued drafts share the same basename AND target. Simulate Pi's
+    // asynchronous write and verify the source remains visible after refresh.
+    for (const label of ['alpha', 'storm']) {
+      await call('openReview', { tab_name: label, old_file_path: source, new_file_path: source,
+        old_file_contents: before, new_file_contents: label + '\n' });
+    }
+    await typeUntil(':pi-review\r', /Pihunk1\/1\|\+1-5\|line1/);
+    const sameFileAccepted = once(events, 'review_resolved', { signal: AbortSignal.timeout(4000) });
+    await typeUntil(':pi-accept\r', /storm/);
+    const [firstReview] = await sameFileAccepted;
+    assert.equal(firstReview.text, 'alpha\n');
+    writeFileSync(source, firstReview.text);
+    for (let i = 0; i < 15; i++) {
+      if ((await query('readEditorBuffer', { path: source })).text === firstReview.text) break;
+    }
+    assert.equal((await query('readEditorBuffer', { path: source })).text, 'alpha\n');
+    assert.ok((await query('getOpenEditorTabs')).some(t => t.uri.endsWith('/hunks.txt') && !t.isActive));
+    assert.equal((await call('getReviewDraft', { tab_name: 'storm' }))[2], 'storm\n');
+    await typeUntil(':pi-accept\r', /Sourcechanged/);
+    await typeUntil(':pi-reject\r', /rejected/);
+    assert.equal(readFileSync(source, 'utf8'), 'alpha\n');
 
     // Start three proposals before opening the split. Only one :pi-review.
     // Helix only repaints changed cells. Use labels with no shared letters

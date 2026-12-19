@@ -172,7 +172,7 @@
 
 ;; Select the changed lines backwards so Helix keeps the cursor at the
 ;; first line. Deletions have no draft text: leave a cursor at the gap.
-(define (visit-hunk backwards)
+(define (visit-hunk backwards first?)
   (define path (hx.cx->current-file))
   (define diff? (and comparison (equal? path comparison)))
   (cond
@@ -180,7 +180,7 @@
      (define doc (editor->doc-id (editor-focus)))
      (define reply (bridge-request
        (hash "action" "hunk" "preview" preview "comparison" diff?
-             "row" (hx.get-current-line-number) "backwards" backwards
+             "row" (if first? -1 (hx.get-current-line-number)) "backwards" backwards
              "text" (document-text doc))))
      (if (starts-with? reply "{")
          (let* ([stop (string->jsexpr reply)]
@@ -196,8 +196,8 @@
          (set-status! reply))]
     [else (set-status! "Focus the Pi draft or comparison first")]))
 
-(define (pi-next-hunk) (visit-hunk #f))
-(define (pi-prev-hunk) (visit-hunk #t))
+(define (pi-next-hunk) (visit-hunk #f #f))
+(define (pi-prev-hunk) (visit-hunk #t #f))
 
 (define (pi-status)
   (define doc (editor->doc-id (editor-focus)))
@@ -222,7 +222,9 @@
         (set-status! "Pi updated the editable draft")))))
 
 (define (open-next empty-message)
-  (define result (review-request "review" ""))
+  (show-next (review-request "review" "") empty-message))
+
+(define (show-next result empty-message)
   (if (starts-with? result "/")
       (begin
         (set! preview result)
@@ -232,7 +234,7 @@
                        (not (equal? target (hx.cx->current-file))))
               (cmd.open target)))
           (show-review result)
-          (set-status! (string-append "Pi draft: " target " | :pi-diff :pi-accept :pi-reject"))))
+          (when (equal? result (hx.cx->current-file)) (visit-hunk #f #t))))
       (set-status! (if (equal? result "No pending Pi review") empty-message result))))
 
 ;; The openDiff reply authorizes the write; it does not confirm it.
@@ -273,14 +275,26 @@
 (define (decide action)
   (define path (hx.cx->current-file))
   (if (and preview (equal? preview path))
-      (let ([result (review-request action path)])
+      (let* ([target (review-request "target" path)]
+             [result (review-request action path)])
         (if (equal? result "ok")
-            (begin
-              (finish-review path)
+            (let ([next (review-request "review" "")])
               (when (equal? action "accept") (refresh-approved path 30))
-              (open-next (if (equal? action "accept")
-                             "Pi review approved"
-                             "Pi review rejected")))
+              ;; Keep the source view untouched for successive drafts of the
+              ;; same file. Replace only the owned split, then retire its old buffer.
+              (if (and (starts-with? next "/") (equal? target (review-request "target" next))
+                       (equal? review-view (editor-focus)) (visible-view target)
+                       (not comparison) (not (visible-view next)))
+                  (begin
+                    (set! preview next)
+                    (cmd.open next)
+                    (cmd.buffer-close! path)
+                    (when (equal? next (hx.cx->current-file)) (visit-hunk #f #t)))
+                  (begin
+                    (finish-review path)
+                    (show-next next (if (equal? action "accept")
+                                        "Pi review approved"
+                                        "Pi review rejected")))))
             (set-status! result)))
       (set-status! "Focus the :pi-review preview first")))
 
