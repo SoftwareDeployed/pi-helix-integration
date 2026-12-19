@@ -30,17 +30,19 @@
 (define (publish-change payload)
   (unless (equal? payload last-snapshot) (publish payload)))
 
-(define (pi-send)
+(define (pi-send . args)
   (set! last-snapshot #f)
-  (send-current))
+  (send-current (trim (string-join args " "))))
 
-(define (send-current)
+(define (send-current prompt)
   (define path (hx.cx->current-file))
   (define range (hx.selection->primary-range (hx.current-selection-object)))
   (define start (hx.range->from range))
   (define end (hx.range->to range))
   (cond
-    [(or (not path) (equal? path preview)) (publish-change (hash "cleared" #t))]
+    [(or (not path) (equal? path preview))
+     (publish-change (hash "cleared" #t))
+     (unless (equal? prompt "") (set-status! "Pi: select text in a named source buffer"))]
     [(> (- end start) 65536)
      (publish (hash "cleared" #t))
      (set-status! "Pi: selection too large")]
@@ -49,13 +51,16 @@
      (define line (rope-char->line rope start))
      (define last (max start (- end 1)))
      (define last-line (rope-char->line rope last))
-     (publish-change
+     (define snapshot
        (hash "filePath" path
              "text" (hx.current-highlighted-text!)
              "selection"
              (hash "isEmpty" (= start end)
                    "start" (hash "line" line "character" (- start (rope-line->char rope line)))
-                   "end" (hash "line" last-line "character" (- end (rope-line->char rope last-line))))))]))
+                   "end" (hash "line" last-line "character" (- end (rope-line->char rope last-line))))))
+     (if (equal? prompt "")
+         (publish-change snapshot)
+         (set-status! (bridge-request (hash "action" "ask" "prompt" prompt "snapshot" snapshot))))]))
 
 (define (pi-follow)
   (set! following? #t)
@@ -71,7 +76,9 @@
 (define (review-request action path)
   (define dirty
     (map editor-document->path (filter editor-document-dirty? (editor-all-documents))))
-  (define payload (hash "action" action "preview" path "dirty" dirty))
+  (bridge-request (hash "action" action "preview" path "dirty" dirty)))
+
+(define (bridge-request payload)
   (define stream (tcp-connect address))
   (define out (tcp-stream-writer stream))
   (define in (tcp-stream-buffered-reader stream))
@@ -85,13 +92,35 @@
     (trim reply)))
 
 (define (pi-review)
+  (open-next "No pending Pi review"))
+
+(define (open-next empty-message)
   (define result (review-request "review" ""))
   (if (starts-with? result "/")
       (begin
         (set! preview result)
         (cmd.vsplit result)
         (set-status! "Pi: :pi-accept or :pi-reject"))
-      (set-status! result)))
+      (set-status! (if (equal? result "No pending Pi review") empty-message result))))
+
+;; The openDiff reply authorizes the write; it does not confirm it.
+;; Look up the document again at callback time, without switching focus.
+(define (refresh-approved preview-path attempts)
+  (enqueue-thread-local-callback-with-delay
+    100
+    (lambda ()
+      (define result (bridge-request (hash "action" "saved" "preview" preview-path)))
+      (cond
+        [(starts-with? result "/")
+         (for-each (lambda (doc)
+                     (when (equal? result (editor-document->path doc))
+                       (if (editor-document-dirty? doc)
+                           (set-status! "Pi: kept unsaved edits; source changed on disk")
+                           (editor-document-reload doc))))
+                   (editor-all-documents))]
+        [(and (equal? result "waiting") (> attempts 1))
+         (refresh-approved preview-path (- attempts 1))]
+        [else (set-status! "Pi: save not confirmed; buffer unchanged")]))))
 
 (define (decide action)
   (define path (hx.cx->current-file))
@@ -101,9 +130,10 @@
             (begin
               (set! preview #f)
               (cmd.buffer-close!)
-              (set-status! (if (equal? action "accept")
-                               "Approved; reload source after Pi saves"
-                               "Pi review rejected")))
+              (when (equal? action "accept") (refresh-approved path 30))
+              (open-next (if (equal? action "accept")
+                             "Pi review approved"
+                             "Pi review rejected")))
             (set-status! result)))
       (set-status! "Focus the :pi-review preview first")))
 
@@ -117,4 +147,4 @@
                    (set! preview #f))))
 
 (register-hook 'selection-did-change
-               (lambda (_view) (when following? (send-current))))
+               (lambda (_view) (when following? (send-current ""))))

@@ -36,6 +36,8 @@ export function createReviews() {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'pi-review-'));
   process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
   const pending = new Map();
+  // Legacy openDiff resolves before Pi performs its asynchronous disk write.
+  const awaitingSave = new Map();
 
   function finish(review, accept) {
     pending.delete(review.preview);
@@ -71,6 +73,13 @@ export function createReviews() {
 
   function decide({ action, preview, dirty }) {
     if (action === 'review') return pending.keys().next().value ?? 'No pending Pi review';
+    if (action === 'saved') {
+      const accepted = awaitingSave.get(preview);
+      if (!accepted) return 'expired';
+      if (snapshot(accepted.path) !== accepted.proposal) return 'waiting';
+      awaitingSave.delete(preview);
+      return accepted.path;
+    }
     const review = pending.get(preview);
     if (!review) return 'No pending review for this buffer';
     if (action === 'accept') {
@@ -78,6 +87,8 @@ export function createReviews() {
         return 'Unsaved changes: resolve them before accepting';
       if (readFileSync(preview, 'utf8') !== review.body) return 'Preview changed; reject and retry';
       if (snapshot(review.path) !== review.base) return 'Source changed; reject and retry';
+      awaitingSave.set(preview, { path: review.path, proposal: review.proposal });
+      setTimeout(() => awaitingSave.delete(preview), 10000).unref();
     } else if (action !== 'reject') return 'Unknown review action';
     finish(review, action === 'accept');
     return 'ok';

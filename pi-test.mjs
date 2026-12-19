@@ -36,8 +36,10 @@ export async function startPi(t, dir) {
   const pi = spawn('pi', ['--mode', 'rpc', '--offline', '--no-session', '--tools', 'write',
     '--no-extensions', '--no-skills', '--no-mcp', '--no-context-files',
     '-e', join(import.meta.dirname, 'node_modules/@ldelossa/pi-ide/index.ts'),
+    '-e', join(import.meta.dirname, 'helix-prompts.ts'),
     '--provider', 'fixture', '--model', 'fixture'], {
-    cwd: dir, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir, PI_IDE_LOCK_DIR: dir },
+    cwd: dir, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir, PI_IDE_LOCK_DIR: dir,
+      PI_HELIX_PROMPT_SOCKET: join(dir, 'prompt.sock') },
   });
   let diagnostics = '';
   pi.stderr.on('data', data => { diagnostics += data; });
@@ -61,7 +63,8 @@ export async function startPi(t, dir) {
   return async change => {
     proposal = change;
     const result = Promise.all([wait('request'), wait('agent_end')]);
-    command({ type: 'prompt', message: change ? 'Propose the test change.' : 'Describe the editor context.' });
+    // null waits for a message sent from Helix rather than injecting an RPC prompt.
+    if (change !== null) command({ type: 'prompt', message: change ? 'Propose the test change.' : 'Describe the editor context.' });
     const [[messages]] = await result;
     return JSON.stringify(messages);
   };

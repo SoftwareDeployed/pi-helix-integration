@@ -45,7 +45,8 @@ From your project, run `node /absolute/path/to/pi-helix-integration/bridge.mjs -
 
 | Helix command | Action |
 | --- | --- |
-| `:pi-send` | Send the current primary selection once. |
+| `:pi-send` | Share the primary selection without submitting a question. |
+| `:pi-send What does this code do?` | Submit a question with the selection. Quotes optional. Requires the prompt receiver below. |
 | `:pi-follow` | Send now and on selection changes, including cursor movement. |
 | `:pi-clear` | Stop following and clear Pi's snapshot. |
 | `:pi-review` | Open the oldest pending proposal as a unified diff in a vertical split. |
@@ -54,11 +55,19 @@ From your project, run `node /absolute/path/to/pi-helix-integration/bridge.mjs -
 
 Following is off at startup. **While following, navigating into other buffers can share their contents.** Turn it off before opening sensitive files. The Scheme code uses Helix's selection and rope APIs and writes JSON to a separate token-authenticated loopback TCP listener owned by the launcher.
 
+### Development workspace
+
+On Linux with tmux, Steel Helix and Pi installed, run `npm ci --legacy-peer-deps` and `bash bin/pi-hx` from this checkout. The launcher loads the repository's `tmux.conf` on a private server, enables pi-ide and `helix-prompts.ts`, and pairs them through a private socket. Questions include the selected text in Pi's conversation history. Use a unique `PI_HX_SESSION` for each independent workspace. Restart both processes after changing the plugin or bridge; reattaching alone reloads only tmux settings.
+
+- `Alt-h/j/k/l` moves left/down/up/right from either pane. In Pi, `Ctrl-h/j/k/l` also moves when a neighbor exists. Helix keeps its Ctrl bindings, including insert-mode Backspace and newline.
+- `F12` is the tmux prefix: `F12 o` switches panes, `F12 c` opens a shell, `F12 d` detaches. `Ctrl-b` remains Page Up in Helix.
+- To use a separate terminal for each pane, run `bash bin/pi-hx editor` and `bash bin/pi-hx pi` with the same session name.
+
 ### Reviewing a Pi edit
 
-With Steel connected, ask Pi to edit a workspace file using its `edit` or `write` tool. When Pi reports a pending review, run `:pi-review`. Read the diff and use `:pi-accept` or `:pi-reject` in that split. Run `:pi-review` again for the next queued proposal. This is the legacy pi-ide `openDiff` protocol, not in-place draft revision.
+With Steel connected, ask Pi to edit a workspace file using its `edit` or `write` tool. When Pi reports a pending review, run `:pi-review`. Read the diff and use `:pi-accept` or `:pi-reject` in that split. After either decision the next queued diff opens automatically. A blocked approval leaves the current proposal open. This is the legacy pi-ide `openDiff` protocol, not in-place draft revision.
 
-**Approval returns the original proposal to Pi; only Pi writes the source.** Wait for Pi to confirm the save. If the source is open, check for unsaved edits before using `:reload` to refresh it. Approval is blocked for a dirty source or preview and if the file changed on disk. Do not edit or save the preview. Closing its buffer (`:bc`) rejects; closing only a view can leave the buffer pending.
+**Approval returns the original proposal to Pi; only Pi writes the source.** Helix automatically reloads the matching clean buffer once the file on disk matches the approved text. If the save cannot be confirmed within about three seconds or you start editing before refresh, the buffer is left alone. Check Pi's save result and your local edits before using `:reload` manually. Approval is blocked for a dirty source or preview and if the file changed on disk. Do not edit or save the preview. Closing its buffer (`:bc`) rejects; closing only a view can leave the buffer pending.
 
 Reviews support up to eight pending workspace text files (UTF-8, 256 KiB per version), not symlinks or renames. Temporary previews live in a private directory and are removed on resolution, disconnect or normal shutdown.
 

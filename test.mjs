@@ -19,7 +19,7 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
   const terminal = spawn('script', ['-qefc',
     'stty rows 25 cols 90; exec node "$BRIDGE" ' + (steel ? '--steel ' : '') + '"$FILE"', '/dev/null'], {
     cwd: dir, env: { ...process.env, BRIDGE: join(import.meta.dirname, 'bridge.mjs'),
-      FILE: file, TERM: 'xterm-256color', HOME: dir },
+      FILE: file, TERM: 'xterm-256color', HOME: dir, PI_HELIX_PROMPT_SOCKET: join(dir, 'prompt.sock') },
   });
   const exited = once(terminal, 'exit');
   let output = '';
@@ -70,6 +70,14 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
   assert.equal(snapshot.text, 'hello 🌍\n');
   assert.equal(snapshot.selection.start.line, 1);
   assert.equal(snapshot.selection.end.line, 1);
+  if (steel && prompt) {
+    for (const question of ['What does this code do?', '"Explain this line"']) {
+      const received = prompt(null);
+      const [request] = await Promise.all([received, typeUntil(`:pi-send ${question}\r`, /promptsent/)]);
+      assert.ok(request.includes(question.replaceAll('"', '')));
+      assert.ok(request.includes('hello 🌍'));
+    }
+  }
   // Toggle case without saving, then send the entire buffer.
   const draft = await send(steel ? '~%:pi-follow\r' : '~% p');
   assert.equal(draft.text, 'first\nHELLO 🌍\nthird\n');
@@ -92,6 +100,22 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     assert.ok(!request.includes('<editor>'), 'Pi retained editor context after clearing');
   }
   if (steel) {
+    // Start three proposals before opening the split. Only one :pi-review.
+    // Helix only repaints changed cells. Use labels with no shared letters
+    // so the PTY stream contains the entire new label on each transition.
+    const queued = ['alpha', 'storm', 'quick'].map(tab => {
+      const path = join(dir, tab + '.txt');
+      return client.callTool('openDiff', {
+        tab_name: tab, old_file_path: path, new_file_path: path, new_file_contents: tab + '\n',
+      }, 10000);
+    });
+    await client.request('ping', {}, 1000);
+    await typeUntil(':pi-review\r', /alpha/);
+    await typeUntil(':pi-accept\r', /storm/);
+    await typeUntil(':pi-reject\r', /quick/);
+    await typeUntil(':pi-reject\r', /rejected/);
+    assert.deepEqual((await Promise.all(queued)).map(r => r.content[0].text),
+      ['FILE_SAVED', 'DIFF_REJECTED', 'DIFF_REJECTED']);
     async function review(tab, keys, target = file) {
       const path = join(dir, target);
       const result = client.callTool('openDiff', {
@@ -105,7 +129,7 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
         await typeUntil(':pi-accept\r', /Sourcechanged/);
         terminal.stdin.write(':bc\r');
       } else {
-        await typeUntil(keys, tab === 'dirty' ? /rejected/ : /reloadsource/);
+        await typeUntil(keys, tab === 'dirty' ? /rejected/ : /approved/);
       }
       return result;
     }
@@ -121,15 +145,26 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     if (prompt) {
       const target = join(dir, 'pi-write.txt');
       writeFileSync(target, 'before\n');
+      await typeUntil(':open pi-write.txt\r', /before/);
       await prompt({ id: 1, path: target, content: 'approved\n' });
       assert.equal(readFileSync(target, 'utf8'), 'before\n');
       await typeUntil(':pi-review\r', /\+approved/);
       const watcher = watch(target);
       try {
         const changed = once(watcher, 'change', { signal: AbortSignal.timeout(3000) });
-        await Promise.all([changed, typeUntil(':pi-accept\r', /reloadsource/)]);
+        await Promise.all([changed, typeUntil(':pi-accept\r', /approved/)]);
       } finally { watcher.close(); }
       assert.equal(readFileSync(target, 'utf8'), 'approved\n');
+      // Read the actual buffer via the selection hook, not the file on disk.
+      const deadline = Date.now() + 4000;
+      let buffer;
+      do {
+        buffer = await send('%:pi-send\r');
+        assert.equal(buffer.filePath, target);
+        if (buffer.text === 'approved\n') break;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      } while (Date.now() < deadline);
+      assert.equal(buffer.text, 'approved\n', 'Helix did not refresh the open source buffer');
       await prompt({ id: 2, path: target, content: 'discarded\n' });
       await typeUntil(':pi-review\r', /\+discarded/);
       await typeUntil(':pi-reject\r', /rejected/);

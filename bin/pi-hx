@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+base="$HOME/.local/share/pi-helix"
+name="${PI_HX_SESSION:-pi-hx}"
+[[ "$name" =~ ^[a-zA-Z0-9_-]+$ ]] || exit 2
+export PATH="$base/bin:$HOME/.local/bin:$PATH"
+if [[ -d "$base/runtime" ]]; then export HELIX_RUNTIME="$base/runtime"; fi
+export PI_IDE_LOCK_DIR="$base/locks/$name"
+export PI_HELIX_PROMPT_SOCKET="$PI_IDE_LOCK_DIR/prompt.sock"
+cd "$repo"
+mkdir -p -m 700 "$PI_IDE_LOCK_DIR"
+mux=(tmux -L "$name" -f "$repo/tmux.conf")
+case "${1:-start}" in
+  editor)
+    shift
+    if (( ! $# )); then set -- steel/helix.scm bridge.mjs reviews.mjs README.md; fi
+    exec node "$repo/bridge.mjs" --steel "$@" ;;
+  pi)
+    shift
+    exec pi --no-extensions --no-mcp -e "$repo/node_modules/@ldelossa/pi-ide/index.ts" -e "$repo/helix-prompts.ts" "$@" ;;
+  test)
+    TEST_PI=1 exec npm run test:steel ;;
+  start|--detached)
+    if ! "${mux[@]}" has-session -t '=dev' 2>/dev/null; then
+      "${mux[@]}" new-session -d -x 180 -y 48 -s dev -n development -c "$repo" bash "$repo/bin/pi-hx" editor
+      "${mux[@]}" split-window -h -l 45% -t dev:0 -c "$repo" bash "$repo/bin/pi-hx" pi
+      "${mux[@]}" select-pane -t dev:0.0
+    else
+      "${mux[@]}" source-file "$repo/tmux.conf"
+    fi
+    if [[ "${1:-}" == --detached ]]; then exit 0; fi
+    unset TMUX
+    exec "${mux[@]}" attach-session -t dev ;;
+  *) echo 'Usage: pi-hx [editor [files...] | pi [options...] | test | --detached]' ;;
+esac
