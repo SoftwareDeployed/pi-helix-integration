@@ -13,6 +13,9 @@
 (define preview #f)
 (define following? #f)
 (define last-snapshot #f)
+;; A one-shot selection expires when the range changes. Never send the new
+;; selection automatically unless the user enabled :pi-follow.
+(define sent-range #f)
 (define address (env-var "PI_HELIX_ADDRESS"))
 (define token (env-var "PI_HELIX_TOKEN"))
 
@@ -36,13 +39,29 @@
   (set! last-snapshot #f)
   (send-current (trim (string-join args " "))))
 
-(define (send-current prompt)
+(define (source-path)
   (define path (hx.cx->current-file))
+  (and path (not (equal? path preview)) (not (equal? path comparison)) path))
+
+(define (file-only path)
+  (define point (hash "line" (hx.get-current-line-number)
+                      "character" (hx.get-current-column-number)))
+  (hash "filePath" path "text" ""
+        "modified" (editor-document-dirty? (editor->doc-id (editor-focus)))
+        "selection" (hash "isEmpty" #t "start" point "end" point)))
+
+(define (range-key)
+  (define range (hx.selection->primary-range (hx.current-selection-object)))
+  (list (source-path) (hx.range->from range) (hx.range->to range)))
+
+(define (send-current prompt)
+  (define path (source-path))
   (define range (hx.selection->primary-range (hx.current-selection-object)))
   (define start (hx.range->from range))
   (define end (hx.range->to range))
+  (set! sent-range #f)
   (cond
-    [(or (not path) (equal? path preview))
+    [(not path)
      (publish-change (hash "cleared" #t))
      (unless (equal? prompt "") (set-status! "Pi: select text in a named source buffer"))]
     [(> (- end start) 65536)
@@ -53,16 +72,24 @@
      (define line (rope-char->line rope start))
      (define last (max start (- end 1)))
      (define last-line (rope-char->line rope last))
+     ;; Helix normally represents a bare cursor as a one-character range.
+     (define cursor? (or (<= (- end start) 1)
+                         (equal? (hx.current-highlighted-text!) "\r\n")
+                         (equal? (hx.current-highlighted-text!) (hx.current-selection->string))))
      (define snapshot
-       (hash "filePath" path
-             "text" (hx.current-highlighted-text!)
-             "selection"
-             (hash "isEmpty" (= start end)
-                   "start" (hash "line" line "character" (- start (rope-line->char rope line)))
-                   "end" (hash "line" last-line "character" (- end (rope-line->char rope last-line))))))
+       (if cursor? (file-only path)
+           (hash "filePath" path "text" (hx.current-highlighted-text!)
+                 "modified" (editor-document-dirty? (editor->doc-id (editor-focus)))
+                 "selection"
+                 (hash "isEmpty" #f
+                       "start" (hash "line" line "character" (- start (rope-line->char rope line)))
+                       "end" (hash "line" last-line "character" (- end (rope-line->char rope last-line)))))))
+     (unless (or following? cursor?) (set! sent-range (range-key)))
      (if (equal? prompt "")
          (publish-change snapshot)
-         (set-status! (bridge-request (hash "action" "ask" "prompt" prompt "snapshot" snapshot))))]))
+         (begin
+           (set! last-snapshot snapshot)
+           (set-status! (bridge-request (hash "action" "ask" "prompt" prompt "snapshot" snapshot)))))]))
 
 (define (pi-follow)
   (set! following? #t)
@@ -71,14 +98,16 @@
 
 (define (pi-clear)
   (set! following? #f)
-  (publish (hash "cleared" #t))
+  (set! sent-range #f)
+  (let ([path (source-path)])
+    (publish (if path (file-only path) (hash "cleared" #t))))
   (set-status! "Pi: selection sharing off"))
 
 ;; Review decisions are tied to the exact preview, never to a queue index.
 (define (review-request action path)
   (define dirty
     (map editor-document->path (filter editor-document-dirty? (editor-all-documents))))
-  (if (or (equal? action "accept") (equal? action "diff"))
+  (if (or (equal? action "accept") (equal? action "diff") (equal? action "summary"))
       (bridge-request (hash "action" action "preview" path "dirty" dirty
                             "text" (document-text (find-document path))))
       (bridge-request (hash "action" action "preview" path "dirty" dirty))))
@@ -122,9 +151,11 @@
 (define (pi-status)
   (define doc (editor->doc-id (editor-focus)))
   (define counts (editor-document-diagnostic-counts doc))
-  (set-status! (string-append "Pi | diagnostics [hint,info,warn,error] "
-                              (value->jsexpr-string counts)
-                              (if preview " | review active" ""))))
+  (if (and preview (equal? preview (hx.cx->current-file)))
+      (set-status! (review-request "summary" preview))
+      (set-status! (string-append "Pi | diagnostics [hint,info,warn,error] "
+                                  (value->jsexpr-string counts)
+                                  (if preview " | review active" "")))))
 
 ;; Capture unsaved edits and validate the revision on the editor thread.
 (define (check-draft)
@@ -195,8 +226,16 @@
                    (review-request "reject" preview)
                    (set! preview #f))))
 
-(register-hook 'selection-did-change
-               (lambda (_view) (when following? (send-current ""))))
+(define (selection-changed _view)
+  (cond
+    [following? (send-current "")]
+    [(and sent-range (not (equal? sent-range (range-key))))
+     (define path (source-path))
+     (define same-file? (and path (equal? path (car sent-range))))
+     (set! sent-range #f)
+     (publish-change (if same-file? (file-only path) (hash "cleared" #t)))]))
+
+(register-hook 'selection-did-change selection-changed)
 
 ;; Older running bridges may hot-reload this module before being restarted.
 (when (not (Err? (maybe-get-env-var "PI_HELIX_RPC_SIGNAL")))

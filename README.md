@@ -48,14 +48,14 @@ From your project, run `node /absolute/path/to/pi-helix-integration/bridge.mjs -
 | `:pi-send` | Share the primary selection without submitting a question. |
 | `:pi-send What does this code do?` | Submit a question with the selection. Quotes optional. Requires the prompt receiver below. |
 | `:pi-follow` | Send now and on selection changes, including cursor movement. |
-| `:pi-clear` | Stop following and clear Pi's snapshot. |
+| `:pi-clear` | Stop following and clear selected text, keeping the current source file and cursor in Pi. |
 | `:pi-review` | Open the oldest pending proposal as an editable source split. |
 | `:pi-diff` | Compare the current draft to its original, or return to editing. |
 | `:pi-accept` | Approve the contents of the editable draft, including unsaved changes. |
 | `:pi-reject` | Discard the proposal and your edits to it. |
-| `:pi-status` | Show diagnostic counts for the focused buffer and review state. |
+| `:pi-status` | Show live added/removed line counts and pending review count in a draft, or diagnostics in a source buffer. |
 
-Following is off at startup. **While following, navigating into other buffers can share their contents.** Turn it off before opening sensitive files. The Scheme code uses Helix's selection and rope APIs and writes JSON to a separate token-authenticated loopback TCP listener owned by the launcher.
+Following is off at startup. A one-time Steel selection expires when the range changes. A single grapheme is treated as a cursor, not selected text. In follow mode, collapsing the selection switches the widget to the filename. **While following, navigating into other buffers can share their contents.** Turn it off before opening sensitive files. The Scheme code uses Helix's selection and rope APIs and writes JSON to a separate token-authenticated loopback TCP listener owned by the launcher.
 
 ### Development workspace
 
@@ -69,7 +69,7 @@ On Linux with tmux, Steel Helix and Pi installed, run `npm ci --legacy-peer-deps
 
 From another terminal (or `F12 c`), run `pi-hx reload` to reload the Scheme plugin and tmux configuration in the running workspace. Use `bash bin/pi-hx` instead of `pi-hx` if the launcher isn't on your PATH. For a named workspace, set the same `PI_HX_SESSION` as at launch.
 
-Run `pi-hx watch` in the foreground for automatic reloads on save. It watches `steel/helix.scm`, `steel/init.scm` and `tmux.conf`, waits 500 ms for writes to settle, and reloads only the affected component. Stop with Ctrl-C. Only watch trusted checkouts: saved Scheme and tmux code executes locally.
+Run `pi-hx watch` in the foreground for automatic reloads on save. It watches `steel/*.scm` (including `editor-rpc.scm`) and `tmux.conf`, waits 500 ms for writes to settle, and reloads only the affected component. Stop with Ctrl-C. Only watch trusted checkouts: saved Scheme and tmux code executes locally.
 
 Helix's SIGUSR1 config refresh keeps buffers and the Pi process open, but resets Scheme state. Finish active reviews before reloading, and re-enable `:pi-follow` if needed. If a preview was open, use `:pi-review` to reopen the pending proposal. Check the Helix status line for reload errors. Node bridge and Pi extension changes are not watched; restart the affected process for those changes.
 
@@ -108,6 +108,6 @@ npm test        # stock hx on PATH
 npm run test:steel  # Steel-enabled hx on PATH
 ```
 
-For a full runtime test, install the `pi` CLI on PATH and run `TEST_PI=1 npm test` or `TEST_PI=1 npm run test:steel`. This starts Pi in RPC mode with the installed pi-ide extension and an isolated agent directory. A loopback mock provider checks that the outgoing request includes unsaved text and the active file, and that the next request omits the editor block after clearing. In Steel mode the fixture also calls Pi's real `write` tool twice in a temporary workspace and checks both approval and rejection on disk. No real provider is contacted.
+For a full runtime test, install the `pi` CLI on PATH and run `TEST_PI=1 npm test` or `TEST_PI=1 npm run test:steel`. This starts Pi in RPC mode with the installed pi-ide extension and an isolated agent directory. A loopback mock provider checks that the outgoing request includes unsaved text and the active file, and that clearing removes the selection while keeping the filename in Steel mode. In Steel mode the fixture also calls Pi's real `write` tool twice in a temporary workspace and checks both approval and rejection on disk. No real provider is contacted.
 
 The default test drives Helix in a pseudo-terminal and uses the actual `IdeClient` from pi-ide. It needs neither a model nor an API key. The development install skips Pi's host peer dependencies because the client alone doesn't need them.

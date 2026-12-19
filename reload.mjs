@@ -57,7 +57,7 @@ function watchWorkspace() {
   // Watch directories so temporary-file + rename saves work too.
   const watchers = [
     watch(join(root, 'steel'), (_, file) => {
-      if (file === 'helix.scm' || file === 'init.scm') schedule('scheme');
+      if (!file || file.endsWith('.scm')) schedule('scheme');
     }),
     watch(root, (_, file) => { if (file === 'tmux.conf') schedule('tmux'); }),
   ];
@@ -68,7 +68,7 @@ function watchWorkspace() {
       for (const watcher of watchers) watcher.close();
     }
   }, 2000);
-  console.log('Watching steel/{helix,init}.scm and tmux.conf. Ctrl-C stops watching.');
+  console.log('Watching steel/*.scm and tmux.conf. Ctrl-C stops watching.');
 }
 
 try {

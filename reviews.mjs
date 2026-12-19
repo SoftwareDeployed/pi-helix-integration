@@ -155,10 +155,16 @@ export function createReviews() {
       settle(r, r.request.applied);
       return 'ok';
     }
-    if (action === 'diff') {
+    if (action === 'diff' || action === 'summary') {
       const patch = createTwoFilesPatch(r.base === null ? '/dev/null' : r.path, r.path,
         r.base ?? '', text, '', '', { timeout: 300 });
       if (!patch) return 'Diff too large to display';
+      if (action === 'summary') {
+        const body = patch.slice(patch.indexOf('\n@@ '));
+        const added = body.match(/^\+/gm)?.length ?? 0;
+        const removed = body.match(/^-/gm)?.length ?? 0;
+        return `Pi review +${added} -${removed} | ${pending.size} pending`;
+      }
       const comparison = join(r.folder, 'comparison.diff');
       writeFileSync(comparison, patch, { mode: 0o600 });
       return comparison;

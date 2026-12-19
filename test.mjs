@@ -79,6 +79,13 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
       assert.ok(request.includes('hello 🌍'));
     }
   }
+  if (steel) {
+    const collapsed = await send(';');
+    assert.equal(collapsed.filePath, snapshot.filePath);
+    assert.equal(collapsed.selection.isEmpty, true);
+    assert.equal(collapsed.text, '');
+    terminal.stdin.write('x');
+  }
   // Toggle case without saving, then send the entire buffer.
   const draft = await send(steel ? '~%:pi-follow\r' : '~% p');
   assert.equal(draft.text, 'first\nHELLO 🌍\nthird\n');
@@ -93,12 +100,22 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
   if (steel) {
     const moved = await send('gg');
     assert.equal(moved.selection.start.line, 0);
-    assert.equal(moved.text, 'f');
+    assert.equal(moved.text, '');
+    assert.equal(moved.selection.isEmpty, true);
+    assert.equal(moved.filePath, snapshot.filePath);
+    assert.equal((await send('x')).selection.isEmpty, false);
+    const cleared = await send(':pi-clear\r');
+    assert.equal(cleared.filePath, snapshot.filePath);
+    assert.equal(cleared.selection.isEmpty, true);
+    assert.equal(cleared.text, '');
+  } else {
+    assert.deepEqual(await send(' P'), { cleared: true });
   }
-  assert.deepEqual(await send(steel ? ':pi-clear\r' : ' P'), { cleared: true });
   if (prompt) {
     const request = await prompt();
-    assert.ok(!request.includes('<editor>'), 'Pi retained editor context after clearing');
+    assert.equal(request.includes('<editor>'), steel);
+    if (steel) assert.ok(request.includes(`<file>${snapshot.filePath}</file>`));
+    assert.ok(!request.includes('<selection '), 'Pi retained selected text after clearing');
   }
   if (steel) {
     const call = async (name, args = {}) => (await client.callTool(name, args, 3500)).content.map(c => c.text);
@@ -127,6 +144,7 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
       new_file_path: targetPath, old_file_contents: '', new_file_contents: 'draftText\n' });
     assert.equal(opened, 'DIFF_OPENED');
     await typeUntil(':pi-review\r', /draftText/);
+    await typeUntil(':pi-status\r', /Pireview\+1-0\|1pending/);
     await typeUntil('%~', /DRAFTtEXT/);
     const [marker, revision, text] = await call('getReviewDraft', tab);
     assert.equal(marker, 'DIFF_DRAFT');
