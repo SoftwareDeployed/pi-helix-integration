@@ -183,7 +183,7 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     assert.equal((await replace(revision))[0], 'DIFF_UPDATED');
     assert.equal((await call('getReviewDraft', tab))[2], 'revised\n');
     await typeUntil(':pi-next-hunk\r', /Pihunk1\/1\|\+1-0/);
-    await typeUntil(':pi-diff\r', /comparisononly/);
+    await typeUntil(':pi-diff\r', /Pihunk1\/1\|\+1-0\|line\d+\|comparisononly/);
     await typeUntil(':pi-prev-hunk\r', /Pihunk1\/1\|\+1-0/);
     await typeUntil(':pi-diff\r', /revised/);
     const resolution = once(events, 'review_resolved', { signal: AbortSignal.timeout(4000) });
@@ -196,12 +196,14 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     writeFileSync(source, before);
     await call('openReview', { ...hunks, old_file_path: source, new_file_path: source,
       old_file_contents: before, new_file_contents: 'first\nnew\nkeep\nlast\n' });
-    await typeUntil(':pi-review\r', /Pihunk1\/2\|\+1-1\|line2/);
-    // Re-enter from the source pane. The draft must not replace the source.
+    // Opening a review must not replace the unrelated dirty main buffer.
+    const [main] = await query('getOpenEditorTabs');
+    assert.ok(main.isActive && main.isDirty);
+    await typeUntil(':pi-review\r', /Pihunk1\/2\|\+1-1\|line2\|editabledraft/);
     terminal.stdin.write('\x17h');
-    assert.ok((await query('getOpenEditorTabs')).some(t => t.uri.endsWith('/hunks.txt') && t.isActive));
+    assert.ok((await query('getOpenEditorTabs')).some(t => t.uri === main.uri && t.isActive && t.isDirty));
     terminal.stdin.write(':pi-review\r');
-    assert.ok((await query('getOpenEditorTabs')).some(t => t.uri.endsWith('/hunks.txt') && !t.isActive));
+    assert.ok((await query('getOpenEditorTabs')).some(t => t.uri === main.uri && !t.isActive && t.isDirty));
     // Refocusing must keep the first hunk selected without a navigation command.
     await typeUntil('~', /NEW/);
     assert.equal((await call('getReviewDraft', hunks))[2], 'first\nNEW\nkeep\nlast\n');
@@ -211,7 +213,8 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     assert.equal(readFileSync(source, 'utf8'), before);
 
     // Two queued drafts share the same basename AND target. Simulate Pi's
-    // asynchronous write and verify the source remains visible after refresh.
+    // asynchronous write with the source explicitly opened in the main pane.
+    await typeUntil(':open hunks.txt\r', /remove/);
     for (const label of ['alpha', 'storm']) {
       await call('openReview', { tab_name: label, old_file_path: source, new_file_path: source,
         old_file_contents: before, new_file_contents: label + '\n' });
@@ -237,6 +240,8 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     // so the PTY stream contains the entire new label on each transition.
     const queued = ['alpha', 'storm', 'quick'].map(tab => {
       const path = join(dir, tab + '.txt');
+      // Existing targets exercise the old auto-open behavior; missing files did not.
+      writeFileSync(path, 'original\n');
       return client.callTool('openDiff', {
         tab_name: tab, old_file_path: path, new_file_path: path, new_file_contents: tab + '\n',
       }, 10000);
@@ -248,8 +253,16 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     writeFileSync(join(dir, 'detour.txt'), 'detourMarker\n');
     await typeUntil(':open detour.txt\r', /detourMarker/);
     await typeUntil(':pi-review\r', /alpha/);
+    async function checkMainPane() {
+      const visible = await query('getOpenEditorTabs');
+      assert.equal(visible.length, 1);
+      assert.ok(visible[0].uri.endsWith('/hunks.txt') && !visible[0].isActive);
+    }
+    await checkMainPane();
     await typeUntil(':pi-accept\r', /storm/);
+    await checkMainPane();
     await typeUntil(':pi-reject\r', /quick/);
+    await checkMainPane();
     await typeUntil(':open detour.txt\r', /detourMarker/);
     await typeUntil(':pi-review\r', /quick/);
     await typeUntil(':pi-accept\r', /approved/);
