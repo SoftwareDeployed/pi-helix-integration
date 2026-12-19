@@ -7,7 +7,7 @@
 (require-builtin steel/tcp)
 
 (require "editor-rpc.scm")
-(provide pi-send pi-clear pi-follow pi-review pi-accept pi-reject pi-diff pi-status)
+(provide pi-send pi-clear pi-follow pi-review pi-accept pi-reject pi-diff pi-status pi-next-hunk pi-prev-hunk)
 (define comparison #f)
 
 (define preview #f)
@@ -147,6 +147,35 @@
            (set-status! "Pi: comparison only. :pi-diff returns to the editable draft"))
          (set-status! path))]
     [else (set-status! "Focus the Pi draft first")]))
+
+;; Select the changed lines backwards so Helix keeps the cursor at the
+;; first line. Deletions have no draft text: leave a cursor at the gap.
+(define (visit-hunk backwards)
+  (define path (hx.cx->current-file))
+  (define diff? (and comparison (equal? path comparison)))
+  (cond
+    [(and preview (or diff? (equal? path preview)))
+     (define doc (editor->doc-id (editor-focus)))
+     (define reply (bridge-request
+       (hash "action" "hunk" "preview" preview "comparison" diff?
+             "row" (hx.get-current-line-number) "backwards" backwards
+             "text" (document-text doc))))
+     (if (starts-with? reply "{")
+         (let* ([stop (string->jsexpr reply)]
+                [row (hash-get stop 'start)]
+                [count (hash-get stop 'count)]
+                [rope (editor->text doc)]
+                [start (rope-line->char rope row)]
+                [end (rope-line->char rope (+ row count))])
+           (cmd.goto-line (+ row 1))
+           (when (> end start)
+             (hx.set-current-selection-object! (hx.range->selection (hx.range end start))))
+           (set-status! (hash-get stop 'note)))
+         (set-status! reply))]
+    [else (set-status! "Focus the Pi draft or comparison first")]))
+
+(define (pi-next-hunk) (visit-hunk #f))
+(define (pi-prev-hunk) (visit-hunk #t))
 
 (define (pi-status)
   (define doc (editor->doc-id (editor-focus)))

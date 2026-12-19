@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createTwoFilesPatch } from 'diff';
+import { createTwoFilesPatch, structuredPatch } from 'diff';
 
 function tool(name, required, optional = []) {
   return { name, inputSchema: { type: 'object', required,
@@ -32,6 +32,38 @@ function snapshot(path) {
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path));
   if (!valid(text)) throw Error('Binary review not supported');
   return text;
+}
+
+// One stop per contiguous change. In the comparison, use the actual displayed
+// snapshot (including context) rather than coordinates from a newer draft.
+export function reviewHunk(base, text, comparison, row, backwards) {
+  let stops;
+  if (comparison) {
+    stops = [];
+    let inside = false, active;
+    for (const [i, line] of text.split('\n').entries()) {
+      if (line.startsWith('@@ ')) inside = true;
+      if (inside && /^[+-]/.test(line)) {
+        if (!active) {
+          active = { start: i, count: 0, added: 0, removed: 0 };
+          stops.push(active);
+        }
+        active.count = i - active.start + 1;
+        if (line[0] === '+') active.added++; else active.removed++;
+      } else if (!line.startsWith('\\')) active = undefined;
+    }
+  } else {
+    const patch = structuredPatch('', '', base, text, '', '', { context: 0, timeout: 300 });
+    if (!patch) return 'Diff too large to navigate';
+    const last = text.split('\n').length - 1;
+    stops = patch.hunks.map(h => ({ start: Math.min(last, h.newStart - 1),
+      count: h.newLines, added: h.newLines, removed: h.oldLines }));
+  }
+  if (!stops.length) return 'Pi: no changes';
+  const found = backwards ? stops.findLastIndex(h => h.start < row) : stops.findIndex(h => h.start > row);
+  const index = found >= 0 ? found : backwards ? stops.length - 1 : 0;
+  const { start, count, added, removed } = stops[index];
+  return { start, count, note: `Pi hunk ${index + 1}/${stops.length} | +${added} -${removed} | line ${start + 1}` };
 }
 
 function remember(review, text) {
@@ -120,7 +152,7 @@ export function createReviews() {
     if (staged) reply(result('DIFF_OPENED', revision));
   }
 
-  function decide({ action, preview, dirty, text }) {
+  function decide({ action, preview, dirty, text, row, comparison, backwards }) {
     if (action === 'review') {
       const next = pending.values().next().value;
       if (!next) return 'No pending Pi review';
@@ -139,6 +171,10 @@ export function createReviews() {
     if (action === 'reject') { finish(r, false); return 'ok'; }
     if (action === 'target') return r.path;
     if (!valid(text)) return 'Draft must be UTF-8 text up to 256 KiB';
+    if (action === 'hunk') {
+      const stop = reviewHunk(r.base ?? '', text, comparison, row, backwards);
+      return typeof stop === 'string' ? stop : JSON.stringify(stop);
+    }
     if (action === 'draft') {
       if (!r.request) return 'idle';
       remember(r, text);

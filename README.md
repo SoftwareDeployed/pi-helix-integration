@@ -51,6 +51,7 @@ From your project, run `node /absolute/path/to/pi-helix-integration/bridge.mjs -
 | `:pi-clear` | Stop following and clear selected text, keeping the current source file and cursor in Pi. |
 | `:pi-review` | Open the oldest pending proposal as an editable source split. |
 | `:pi-diff` | Compare the current draft to its original, or return to editing. |
+| `:pi-next-hunk`, `:pi-prev-hunk` | Select the next or previous block of changed lines in the draft or comparison, wrapping at either end. |
 | `:pi-accept` | Approve the contents of the editable draft, including unsaved changes. |
 | `:pi-reject` | Discard the proposal and your edits to it. |
 | `:pi-status` | Show live added/removed line counts and pending review count in a draft, or diagnostics in a source buffer. |
@@ -75,7 +76,7 @@ Helix's SIGUSR1 config refresh keeps buffers and the Pi process open, but resets
 
 ### Reviewing a Pi edit
 
-With Steel connected, ask Pi to edit a workspace file using its `edit` or `write` tool. When Pi reports a pending review, run `:pi-review`. Edit the proposed source in the new split with ordinary Helix commands. `:pi-diff` shows a unified comparison snapshot; use it again to return to the draft. Accept or reject from the draft. The next queued review opens automatically. A blocked approval leaves the draft open. `:w` saves the temporary draft only, not the original. The legacy `openDiff` flow is still supported. Staged `openReview` proposals can be read and revised via `getReviewDraft` and `updateDiff`; stale revisions are refused.
+With Steel connected, ask Pi to edit a workspace file using its `edit` or `write` tool. When Pi reports a pending review, run `:pi-review`. Edit the proposed source in the new split with ordinary Helix commands. `:pi-diff` shows a unified comparison snapshot; use it again to return to the draft. Hunk navigation recalculates changes from unsaved draft text. A deletion stops at the gap; use `:pi-diff` to see the removed lines. The status line shows the hunk number and added/removed counts. Navigation uses a normal Helix selection, so editing replaces the selected lines. Accept or reject from the draft; these commands still apply to the whole file. The next queued review opens automatically. A blocked approval leaves the draft open. `:w` saves the temporary draft only, not the original. The legacy `openDiff` flow is still supported. Staged `openReview` proposals can be read and revised via `getReviewDraft` and `updateDiff`; stale revisions are refused.
 
 **Approval returns the current draft to Pi; only Pi writes the target through review.** Helix automatically reloads the matching clean buffer once the file on disk matches the approved text. If the save cannot be confirmed within about three seconds or you start editing before refresh, the buffer is left alone. Check Pi's save result and your local edits before using `:reload` manually. Approval is blocked for a dirty original or if it changed on disk. Closing the draft buffer (`:bc`, or `:bc!` to discard unsaved edits) rejects; closing only a view can leave the draft pending.
 

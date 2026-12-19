@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { startPi } from './pi-test.mjs';
+import { reviewHunk } from './reviews.mjs';
+
+test('hunk navigation handles empty drafts, deletion gaps and wraparound', () => {
+  const base = 'first\nkeep\nremove\nlast';
+  const draft = 'new\nkeep\nlast';
+  assert.deepEqual(reviewHunk(base, draft, false, 0, false),
+    { start: 2, count: 0, note: 'Pi hunk 2/2 | +0 -1 | line 3' });
+  assert.equal(reviewHunk(base, draft, false, 2, false).start, 0);
+  assert.equal(reviewHunk(base, draft, false, 0, true).start, 2);
+  assert.equal(reviewHunk(base, '', false, 0, false).count, 0);
+  assert.equal(reviewHunk(base, base, false, 0, false), 'Pi: no changes');
+});
 import { stripVTControlCharacters } from 'node:util';
 import { spawn } from 'node:child_process';
 import { once, EventEmitter } from 'node:events';
@@ -154,12 +166,29 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
     assert.equal((await replace(initial))[0], 'DIFF_STALE');
     assert.equal((await replace(revision))[0], 'DIFF_UPDATED');
     assert.equal((await call('getReviewDraft', tab))[2], 'revised\n');
+    await typeUntil(':pi-next-hunk\r', /Pihunk1\/1\|\+1-0/);
     await typeUntil(':pi-diff\r', /comparisononly/);
+    await typeUntil(':pi-prev-hunk\r', /Pihunk1\/1\|\+1-0/);
     await typeUntil(':pi-diff\r', /revised/);
     const resolution = once(events, 'review_resolved', { signal: AbortSignal.timeout(4000) });
     await typeUntil('%~:pi-accept\r', /approved/);
     assert.deepEqual((await resolution)[0], { ...tab, status: 'FILE_SAVED', text: 'REVISED\n' });
     assert.ok(!readdirSync(dir).includes('editable.js'));
+    const hunks = { tab_name: 'hunks' };
+    const source = join(dir, 'hunks.txt');
+    const before = 'first\nold\nkeep\nremove\nlast\n';
+    writeFileSync(source, before);
+    await call('openReview', { ...hunks, old_file_path: source, new_file_path: source,
+      old_file_contents: before, new_file_contents: 'first\nnew\nkeep\nlast\n' });
+    await typeUntil(':pi-review\r', /hunks\.txt/);
+    await typeUntil(':pi-next-hunk\r', /Pihunk1\/2\|\+1-1\|line2/);
+    await typeUntil('~', /NEW/);
+    assert.equal((await call('getReviewDraft', hunks))[2], 'first\nNEW\nkeep\nlast\n');
+    await typeUntil(':pi-next-hunk\r', /Pihunk2\/2\|\+0-1\|line4/);
+    await typeUntil(':pi-prev-hunk\r', /Pihunk1\/2\|\+1-1\|line2/);
+    await typeUntil(':pi-reject\r', /rejected/);
+    assert.equal(readFileSync(source, 'utf8'), before);
+
     // Start three proposals before opening the split. Only one :pi-review.
     // Helix only repaints changed cells. Use labels with no shared letters
     // so the PTY stream contains the entire new label on each transition.
