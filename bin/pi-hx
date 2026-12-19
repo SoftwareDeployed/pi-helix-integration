@@ -26,7 +26,7 @@ case "${1:-start}" in
     exec node "$repo/bridge.mjs" --steel "$@" ;;
   pi)
     shift
-    exec pi --no-extensions --no-mcp -e "$repo/node_modules/@ldelossa/pi-ide/index.ts" -e "$repo/helix-prompts.ts" "$@" ;;
+    exec pi --no-extensions --no-mcp -e "$repo/helix-ide.ts" -e "$repo/helix-prompts.ts" "$@" ;;
   reload|watch)
     exec node "$repo/reload.mjs" "$name" "$1" ;;
   test)

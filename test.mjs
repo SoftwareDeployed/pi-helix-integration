@@ -320,10 +320,20 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review prot
         await new Promise(resolve => setTimeout(resolve, 100));
       } while (Date.now() < deadline);
       assert.equal(buffer.text, 'approved\n', 'Helix did not refresh the open source buffer');
-      await prompt({ id: 2, path: target, content: 'discarded\n' });
+      const afterSave = await prompt({ id: 2, path: target, content: 'discarded\n' });
+      assert.match(afterSave, /approved and saved/);
       await typeUntil(':pi-review\r', /discarded/);
       await typeUntil(':pi-reject\r', /rejected/);
       assert.equal(readFileSync(target, 'utf8'), 'approved\n');
+      const afterReject = await prompt({ id: 3, path: target, content: 'retrySuccess\n' });
+      assert.match(afterReject, /rejected, nothing saved/);
+      await typeUntil(':pi-review\r', /retrySuccess/);
+      await typeUntil(':pi-accept\r', /approved/);
+      await typeUntil(':pi-status\r', /diagnostics/);
+      const afterRetry = await prompt();
+      assert.match(afterRetry, /approved and saved/);
+      assert.doesNotMatch(afterRetry, /Recently discarded|rejected, nothing saved/);
+      assert.equal(readFileSync(target, 'utf8'), 'retrySuccess\n');
     }
   }
   terminal.stdin.write(':qa!\r');

@@ -35,7 +35,7 @@ export async function startPi(t, dir) {
   }));
   const pi = spawn('pi', ['--mode', 'rpc', '--offline', '--no-session', '--tools', 'write',
     '--no-extensions', '--no-skills', '--no-mcp', '--no-context-files',
-    '-e', join(import.meta.dirname, 'node_modules/@ldelossa/pi-ide/index.ts'),
+    '-e', join(import.meta.dirname, 'helix-ide.ts'),
     '-e', join(import.meta.dirname, 'helix-prompts.ts'),
     '--provider', 'fixture', '--model', 'fixture'], {
     cwd: dir, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: dir, PI_IDE_LOCK_DIR: dir,
