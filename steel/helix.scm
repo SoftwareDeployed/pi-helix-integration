@@ -1,12 +1,14 @@
 ;; Loaded by the Steel-enabled Helix fork via HELIX_STEEL_CONFIG.
 (require "helix/editor.scm")
+(require (prefix-in cmd. "helix/commands.scm"))
 (require "helix/misc.scm")
 (require (prefix-in hx. "helix/static.scm"))
 (require-builtin helix/core/text)
 (require-builtin steel/tcp)
 
-(provide pi-send pi-clear pi-follow)
+(provide pi-send pi-clear pi-follow pi-review pi-accept pi-reject)
 
+(define preview #f)
 (define following? #f)
 (define last-snapshot #f)
 (define address (env-var "PI_HELIX_ADDRESS"))
@@ -38,7 +40,7 @@
   (define start (hx.range->from range))
   (define end (hx.range->to range))
   (cond
-    [(not path) (publish-change (hash "cleared" #t))]
+    [(or (not path) (equal? path preview)) (publish-change (hash "cleared" #t))]
     [(> (- end start) 65536)
      (publish (hash "cleared" #t))
      (set-status! "Pi: selection too large")]
@@ -64,6 +66,55 @@
   (set! following? #f)
   (publish (hash "cleared" #t))
   (set-status! "Pi: selection sharing off"))
+
+;; Review decisions are tied to the exact preview, never to a queue index.
+(define (review-request action path)
+  (define dirty
+    (map editor-document->path (filter editor-document-dirty? (editor-all-documents))))
+  (define payload (hash "action" action "preview" path "dirty" dirty))
+  (define stream (tcp-connect address))
+  (define out (tcp-stream-writer stream))
+  (define in (tcp-stream-buffered-reader stream))
+  (tcp-stream-set-read-timeout! stream 1500)
+  (display (value->jsexpr-string (hash "token" token "payload" payload)) out)
+  (newline out)
+  (flush-output-port out)
+  (let ([reply (read-line in)])
+    (close-output-port out)
+    (close-input-port in)
+    (trim reply)))
+
+(define (pi-review)
+  (define result (review-request "review" ""))
+  (if (starts-with? result "/")
+      (begin
+        (set! preview result)
+        (cmd.vsplit result)
+        (set-status! "Pi: :pi-accept or :pi-reject"))
+      (set-status! result)))
+
+(define (decide action)
+  (define path (hx.cx->current-file))
+  (if (and preview (equal? preview path))
+      (let ([result (review-request action path)])
+        (if (equal? result "ok")
+            (begin
+              (set! preview #f)
+              (cmd.buffer-close!)
+              (set-status! (if (equal? action "accept")
+                               "Approved; reload source after Pi saves"
+                               "Pi review rejected")))
+            (set-status! result)))
+      (set-status! "Focus the :pi-review preview first")))
+
+(define (pi-accept) (decide "accept"))
+(define (pi-reject) (decide "reject"))
+
+(register-hook 'document-closed
+               (lambda (event)
+                 (when (and preview (equal? preview (doc-closed-path event)))
+                   (review-request "reject" preview)
+                   (set! preview #f))))
 
 (register-hook 'selection-did-change
                (lambda (_view) (when following? (send-current))))

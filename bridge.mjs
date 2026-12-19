@@ -11,6 +11,8 @@ import { listenForSteel } from './steel.mjs';
 const args = process.argv.slice(2);
 const steel = args[0] === '--steel';
 if (steel) args.shift();
+const reviewModule = steel ? await import('./reviews.mjs') : null;
+const reviews = reviewModule?.createReviews();
 const authToken = randomUUID();
 const server = new WebSocketServer({
   host: '127.0.0.1', port: 0, maxPayload: 512 * 1024,
@@ -41,7 +43,10 @@ function publish(params) {
 server.on('connection', (socket, request) => {
   const sender = request.headers['x-helix-send'] === '1';
   socket.on('error', () => socket.terminate());
-  socket.on('close', () => clients.delete(socket));
+  socket.on('close', () => {
+    clients.delete(socket);
+    reviews?.disconnect(socket);
+  });
   socket.on('message', raw => {
     let msg;
     try { msg = JSON.parse(raw.toString()); }
@@ -60,7 +65,18 @@ server.on('connection', (socket, request) => {
         break;
       case 'tools/list':
         clients.add(socket);
-        reply.result = { tools: [] };
+        reply.result = { tools: reviewModule?.reviewTools ?? [] };
+        break;
+      case 'tools/call':
+        if (reviews && clients.has(socket) && ['openDiff', 'close_tab'].includes(msg.params?.name)) {
+          try {
+            return reviews.call(socket, msg.params, result => socket.send(JSON.stringify({ ...reply, result })));
+          } catch (err) {
+            reply.error = { code: -32602, message: err.message };
+            break;
+          }
+        }
+        reply.error = { code: -32601, message: 'Selection only or unsupported editor tool' };
         break;
       case 'ping':
         reply.result = {};
@@ -74,7 +90,7 @@ server.on('connection', (socket, request) => {
 
 const root = import.meta.dirname;
 const token = randomUUID();
-const ingress = steel ? await listenForSteel(token, publish) : null;
+const ingress = steel ? await listenForSteel(token, publish, reviews.decide) : null;
 const adapter = steel ? {
   HELIX_STEEL_CONFIG: join(root, 'steel'),
   PI_HELIX_ADDRESS: '127.0.0.1:' + ingress.address().port,

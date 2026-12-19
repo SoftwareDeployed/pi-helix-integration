@@ -4,13 +4,13 @@ import { startPi } from './pi-test.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { spawn } from 'node:child_process';
 import { once, EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { watch, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IdeClient, listLockfiles, matchesCwd } from '@ldelossa/pi-ide/client.ts';
 
 const steel = process.env.TEST_STEEL === '1';
-test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selection, clear and review refusal', { timeout: 20000 }, async t => {
+test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selections and review protocol', { timeout: 20000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-helix-'));
   const file = "sample ' $HOME.txt";
   const original = 'first\nhello 🌍\nthird\n';
@@ -27,6 +27,7 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selection, clear and revie
   const ready = once(events, 'ready');
   terminal.stdout.on('data', chunk => {
     output += chunk;
+    events.emit('render');
     if (stripVTControlCharacters(output).includes('first')) events.emit('ready');
   });
   terminal.stderr.on('data', chunk => { output += chunk; });
@@ -40,6 +41,14 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selection, clear and revie
     delete process.env.PI_IDE_LOCK_DIR;
   });
   await Promise.race([ready, exited.then(() => { throw Error('Helix quit early'); })]);
+  async function typeUntil(keys, pattern) {
+    const offset = output.length;
+    const signal = AbortSignal.timeout(2500);
+    terminal.stdin.write(keys);
+    while (!pattern.test(stripVTControlCharacters(output.slice(offset)).replace(/\s+/g, ''))) {
+      await once(events, 'render', { signal });
+    }
+  }
   const locks = await listLockfiles();
   assert.equal(locks.length, 1);
   assert.ok(matchesCwd(locks[0], dir));
@@ -48,7 +57,8 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selection, clear and revie
   client.onNotification = (method, params) => events.emit(method, params);
   await client.connect();
   assert.equal(client.supportsReviews, false);
-  await assert.rejects(client.callTool('openDiff', {}, 1000), /Selection only/);
+  assert.equal(client.supportsTool('openDiff'), steel);
+  if (!steel) await assert.rejects(client.callTool('openDiff', {}, 1000), /Selection only/);
   async function send(keys) {
     const notification = once(events, 'selection_changed', { signal: AbortSignal.timeout(2500) });
     terminal.stdin.write(keys);
@@ -81,7 +91,52 @@ test((steel ? 'Steel' : 'Stock') + ' Helix → pi-ide selection, clear and revie
     const request = await prompt();
     assert.ok(!request.includes('<editor>'), 'Pi retained editor context after clearing');
   }
-  terminal.stdin.write(':q!\r');
+  if (steel) {
+    async function review(tab, keys, target = file) {
+      const path = join(dir, target);
+      const result = client.callTool('openDiff', {
+        tab_name: tab, old_file_path: path, new_file_path: path, new_file_contents: 'replacement\n',
+      }, 4000);
+      await client.request('ping', {}, 1000);
+      await typeUntil(':pi-review\r', /\+replacement/);
+      if (tab === 'dirty') await typeUntil(':pi-accept\r', /Unsavedchanges/);
+      if (tab === 'stale') {
+        writeFileSync(path, 'external edit\n');
+        await typeUntil(':pi-accept\r', /Sourcechanged/);
+        terminal.stdin.write(':bc\r');
+      } else {
+        await typeUntil(keys, tab === 'dirty' ? /rejected/ : /reloadsource/);
+      }
+      return result;
+    }
+    const rejected = await review('dirty', ':pi-reject\r');
+    assert.equal(rejected.content[0].text, 'DIFF_REJECTED');
+    const accepted = await review('new', ':pi-accept\r', 'new.txt');
+    assert.deepEqual(accepted.content.map(item => item.text), ['FILE_SAVED', 'replacement\n']);
+    assert.ok(!readdirSync(dir).includes('new.txt'), 'only Pi may write approved text');
+    writeFileSync(join(dir, 'stale.txt'), 'old version\n');
+    const stale = await review('stale', null, 'stale.txt');
+    assert.equal(stale.content[0].text, 'DIFF_REJECTED');
+    assert.equal(readFileSync(join(dir, 'stale.txt'), 'utf8'), 'external edit\n');
+    if (prompt) {
+      const target = join(dir, 'pi-write.txt');
+      writeFileSync(target, 'before\n');
+      await prompt({ id: 1, path: target, content: 'approved\n' });
+      assert.equal(readFileSync(target, 'utf8'), 'before\n');
+      await typeUntil(':pi-review\r', /\+approved/);
+      const watcher = watch(target);
+      try {
+        const changed = once(watcher, 'change', { signal: AbortSignal.timeout(3000) });
+        await Promise.all([changed, typeUntil(':pi-accept\r', /reloadsource/)]);
+      } finally { watcher.close(); }
+      assert.equal(readFileSync(target, 'utf8'), 'approved\n');
+      await prompt({ id: 2, path: target, content: 'discarded\n' });
+      await typeUntil(':pi-review\r', /\+discarded/);
+      await typeUntil(':pi-reject\r', /rejected/);
+      assert.equal(readFileSync(target, 'utf8'), 'approved\n');
+    }
+  }
+  terminal.stdin.write(':qa!\r');
   assert.equal((await exited)[0], 0);
   assert.equal(readFileSync(join(dir, file), 'utf8'), original);
   assert.ok(!readdirSync(dir).some(name => name.endsWith('.lock')));
