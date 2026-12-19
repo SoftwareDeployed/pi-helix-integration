@@ -1,5 +1,8 @@
 -- Isolated profile for pi-nvim. Keep normal Vim modes and motion keys.
-local reason = vim.fs.dirname(vim.env.PI_NVIM_PLUGIN) .. '/reason'
+local base = vim.fs.dirname(vim.env.PI_NVIM_PLUGIN)
+local reason = base .. '/reason'
+vim.opt.runtimepath:prepend(base .. '/navigator')
+vim.g.tmux_navigator_disable_when_zoomed = 1
 vim.opt.runtimepath:prepend(reason)
 vim.opt.runtimepath:append(reason .. '/after')
 vim.opt.runtimepath:prepend(vim.env.PI_NVIM_PLUGIN)

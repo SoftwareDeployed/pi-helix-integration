@@ -21,14 +21,16 @@ case ${1:-start} in
     exec "$base/nvim-linux-x86_64/bin/nvim" -u "$repo/nvim/init.lua" "$@" ;;
   pi)
     shift
-    exec pi --no-extensions --no-mcp -e "$repo/node_modules/@ldelossa/pi-ide/index.ts" "$@" ;;
+    # Keep normal Pi discovery, including the user's subagents and MCP servers.
+    if [[ -n ${TMUX:-} ]]; then export PI_TERMINAL_MUX=tmux; fi
+    exec pi -e "$repo/node_modules/@ldelossa/pi-ide/index.ts" "$@" ;;
   start|--detached)
     if ! "${mux[@]}" has-session -t '=dev' 2>/dev/null; then
       "${mux[@]}" new-session -d -x 180 -y 48 -s dev -n development -c "$PWD" bash "$self" editor
-      "${mux[@]}" set-option -t dev status-left ' pi-nvim  '
       "${mux[@]}" split-window -h -l 45% -t dev:0 -c "$PWD" bash "$self" pi
       "${mux[@]}" select-pane -t dev:0.0
     fi
+    "${mux[@]}" source-file "$repo/nvim/tmux.conf"
     [[ ${1:-} == --detached ]] && exit 0
     unset TMUX
     exec "${mux[@]}" attach-session -t dev ;;
